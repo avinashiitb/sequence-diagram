@@ -53,7 +53,7 @@ function App() {
   const [fileName, setFileName] = useState('sequence.txt');
   const [breadcrumbs, setBreadcrumbs] = useState([]);
   const [contentDoc, setContentDoc] = useState(null);
-  
+
   // Parse error state
   const [parseError, setParseError] = useState(null);
 
@@ -61,7 +61,7 @@ function App() {
   const [viewMode, setViewMode] = useState('split'); // 'code', 'split', 'diagram'
   const [editorWidth, setEditorWidth] = useState(400);
   const [isDragging, setIsDragging] = useState(false);
-  
+
   // Interactive canvas states
   const [zoom, setZoom] = useState(1.0);
   const [translate, setTranslate] = useState({ x: 0, y: 0 });
@@ -77,6 +77,7 @@ function App() {
   const translateRef = useRef(translate);
   const codeRef = useRef(code);
   const mouseDownPosRef = useRef({ x: 0, y: 0 });
+  const clickedSelectableRef = useRef(null);
 
   useEffect(() => {
     codeRef.current = code;
@@ -143,7 +144,7 @@ function App() {
   useEffect(() => {
     localStorage.setItem('sequence-diagram-theme', theme);
     document.documentElement.setAttribute('data-theme', theme);
-    
+
     // Safely apply class names without overriding parent classes
     document.documentElement.classList.remove('light-theme', 'dark-theme');
     document.documentElement.classList.add(theme + '-theme');
@@ -194,7 +195,7 @@ function App() {
         const hashParams = new URLSearchParams(window.location.hash.split("?")[1]);
         id = hashParams.get("fileId");
       }
-    } catch (e) {}
+    } catch (e) { }
     return id;
   };
 
@@ -218,7 +219,7 @@ function App() {
         }
       };
       window.addEventListener('message', handlePreviewMsg);
-      
+
       // Periodic handshake to eliminate mount race conditions with parent page
       const sendReady = () => {
         window.parent.postMessage({ type: 'PREVIEW_READY' }, '*');
@@ -249,7 +250,7 @@ function App() {
                 ];
                 setBreadcrumbs(segs);
               }
-            }).catch(() => {});
+            }).catch(() => { });
           }
 
           const data = await window.pluginAPI.getDocumentsByParentFile(fileId);
@@ -261,7 +262,7 @@ function App() {
             if (typeof savedData === 'string') {
               try {
                 savedData = JSON.parse(savedData);
-              } catch (e) {}
+              } catch (e) { }
             }
 
             if (savedData && typeof savedData === 'object') {
@@ -294,11 +295,11 @@ function App() {
   // Save document block data back to system
   const handleSave = useCallback(async (showNotification = true) => {
     if (window.pluginAPI && window.pluginAPI.updateDocument && fileId) {
-      const payloadData = { 
-        code, 
-        viewMode, 
+      const payloadData = {
+        code,
+        viewMode,
         isEditorCollapsed: viewMode === 'diagram',
-        editorWidth 
+        editorWidth
       };
       const updatedContents = {
         version: "1.0.0",
@@ -380,13 +381,13 @@ function App() {
 
         if (canvasElRef.current) {
           canvasElRef.current.innerHTML = '';
-          
+
           const res = await renderSequenceDiagram({
             code,
             paperEl: canvasElRef.current,
             theme
           });
-          
+
           setParseError(null); // Clear errors since compile succeeded
 
           if (res) {
@@ -404,15 +405,15 @@ function App() {
                   if (containerEl) {
                     const containerWidth = containerEl.clientWidth;
                     const containerHeight = containerEl.clientHeight;
-                    
+
                     if (containerWidth > 0 && containerHeight > 0) {
                       const scaleX = (containerWidth - 40) / w;
                       const scaleY = (containerHeight - 40) / h;
                       const fitScale = Math.max(0.3, Math.min(1.5, Math.min(scaleX, scaleY)));
-                      
+
                       const tx = (containerWidth - w * fitScale) / 2;
                       const ty = (containerHeight - h * fitScale) / 2;
-                      
+
                       const isDefaultState = translateRef.current.x === 0 && translateRef.current.y === 0 && zoomRef.current === 1.0;
                       if (isPreview || !hasAutoFittedRef.current || isDefaultState) {
                         setZoom(fitScale);
@@ -427,7 +428,7 @@ function App() {
                 }
               }
             }
-            
+
             // Report height changes to parent if in preview
             if (isPreview) {
               const svgEl = canvasElRef.current.querySelector('svg');
@@ -474,7 +475,7 @@ function App() {
     if (!canvasElRef.current || !canvasContainerRef.current) return;
     const svgEl = canvasElRef.current.querySelector('svg');
     if (!svgEl) return;
-    
+
     const viewBox = svgEl.getAttribute('viewBox');
     if (viewBox) {
       const parts = viewBox.split(/\s+/).map(Number);
@@ -482,14 +483,14 @@ function App() {
         const [, , w, h] = parts;
         const containerWidth = canvasContainerRef.current.clientWidth;
         const containerHeight = canvasContainerRef.current.clientHeight;
-        
+
         const scaleX = (containerWidth - 40) / w;
         const scaleY = (containerHeight - 40) / h;
         const fitScale = Math.max(0.3, Math.min(1.5, Math.min(scaleX, scaleY)));
-        
+
         const tx = (containerWidth - w * fitScale) / 2;
         const ty = (containerHeight - h * fitScale) / 2;
-        
+
         setZoom(fitScale);
         setTranslate({ x: tx, y: ty });
       }
@@ -499,7 +500,7 @@ function App() {
   // Handle container resizing or initial paint after zero-size mount
   useEffect(() => {
     if (!canvasContainerRef.current) return;
-    
+
     const resizeObserver = new ResizeObserver((entries) => {
       for (let entry of entries) {
         const { width, height } = entry.contentRect;
@@ -513,7 +514,7 @@ function App() {
         }
       }
     });
-    
+
     resizeObserver.observe(canvasContainerRef.current);
     return () => resizeObserver.disconnect();
   }, [isPreview, handleZoomFit]);
@@ -532,7 +533,7 @@ function App() {
         const mouseX = e.clientX - rect.left;
         const mouseY = e.clientY - rect.top;
 
-        const zoomFactor = e.deltaY < 0 ? 1.08 : 0.92;
+        const zoomFactor = e.deltaY < 0 ? 1.015 : 0.98;
         const currentZoom = zoomRef.current;
         const newZoom = Math.max(0.25, Math.min(3.0, currentZoom * zoomFactor));
 
@@ -720,6 +721,7 @@ function App() {
     isPanningRef.current = true;
     mouseDownPosRef.current = { x: e.clientX, y: e.clientY };
     panStartRef.current = { x: e.clientX - translate.x, y: e.clientY - translate.y };
+    clickedSelectableRef.current = e.target.closest('[data-component-type]');
   };
 
   const handleCanvasMouseMove = useCallback((e) => {
@@ -733,15 +735,15 @@ function App() {
     if (!isPanningRef.current) return;
     isPanningRef.current = false;
 
-    // Distinguish click from drag
+    // Distinguish click from drag (generous 8px threshold for trackpad and mouse clicks)
     const dist = Math.hypot(
       e.clientX - mouseDownPosRef.current.x,
       e.clientY - mouseDownPosRef.current.y
     );
 
-    if (dist <= 5) {
+    if (dist <= 8) {
       // Check if user clicked an interactive component
-      const selectable = e.target.closest('[data-component-type]');
+      const selectable = e.target.closest('[data-component-type]') || clickedSelectableRef.current;
       if (selectable) {
         const compType = selectable.getAttribute('data-component-type');
         const compIndex = parseInt(selectable.getAttribute('data-component-index'), 10);
@@ -809,7 +811,7 @@ function App() {
     if (!isDragging) return;
     const deltaX = e.clientX - dragStartXRef.current;
     const newWidth = Math.max(0, dragStartWidthRef.current + deltaX);
-    
+
     if (newWidth < 120) {
       // Snap collapse
       setViewMode('diagram');
@@ -906,11 +908,11 @@ function App() {
       const svgString = serializer.serializeToString(svgClone);
       const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
       const blobURL = URL.createObjectURL(svgBlob);
-      
+
       const image = new Image();
       image.onload = () => {
         const canvas = document.createElement('canvas');
-        
+
         // Parse size from viewBox for consistency independent of client scale
         const viewBox = svgEl.getAttribute('viewBox');
         let width = 800;
@@ -927,16 +929,16 @@ function App() {
         const dpr = window.devicePixelRatio || 2;
         canvas.width = width * dpr;
         canvas.height = height * dpr;
-        
+
         const context = canvas.getContext('2d');
         context.scale(dpr, dpr);
-        
+
         // Draw background matching theme
         context.fillStyle = theme === 'dark' ? '#0f172a' : '#f8fafc';
         context.fillRect(0, 0, width, height);
-        
+
         context.drawImage(image, 0, 0, width, height);
-        
+
         const png = canvas.toDataURL('image/png');
         const downloadLink = document.createElement('a');
         downloadLink.href = png;
@@ -956,11 +958,11 @@ function App() {
   const handleExportDS = () => {
     setIsExportDropdownOpen(false);
     try {
-      const payloadData = { 
-        code, 
-        viewMode, 
+      const payloadData = {
+        code,
+        viewMode,
         isEditorCollapsed: viewMode === 'diagram',
-        editorWidth 
+        editorWidth
       };
       const exportData = {
         _id: contentDoc?._id || `sequence-diagram-${Date.now()}`,
@@ -1139,32 +1141,32 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
 
           <div className="topbar-center">
             <div className="view-toggle-group">
-              <button 
-                className={viewMode === 'code' ? 'active' : ''} 
+              <button
+                className={viewMode === 'code' ? 'active' : ''}
                 onClick={() => setViewMode('code')}
               >
                 Code
               </button>
-              <button 
-                className={viewMode === 'split' ? 'active' : ''} 
+              <button
+                className={viewMode === 'split' ? 'active' : ''}
                 onClick={() => setViewMode('split')}
               >
                 Split
               </button>
-              <button 
-                className={viewMode === 'diagram' ? 'active' : ''} 
+              <button
+                className={viewMode === 'diagram' ? 'active' : ''}
                 onClick={() => setViewMode('diagram')}
               >
                 Diagram
               </button>
             </div>
           </div>
-          
+
           <div className="topbar-right" style={{ gap: '6px' }}>
             <div className="guide-btn-wrapper">
-              <button 
+              <button
                 className={`export-icon-btn guide-btn ${isGuideOpen ? 'active' : ''}`}
-                onClick={() => setIsGuideOpen(!isGuideOpen)} 
+                onClick={() => setIsGuideOpen(!isGuideOpen)}
                 aria-label={isGuideOpen ? 'Close syntax guidelines and documentation' : 'Help & Documentation (syntax guidelines and AI prompt)'}
               >
                 <i className="ri-information-line" style={{ fontSize: '16px' }}></i>
@@ -1185,20 +1187,20 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
 
             {/* Export Dropdown Trigger */}
             <div className="export-menu-container" style={{ position: 'relative' }}>
-              <button 
-                className="export-icon-btn" 
+              <button
+                className="export-icon-btn"
                 onClick={(e) => { e.stopPropagation(); setIsExportDropdownOpen(!isExportDropdownOpen); }}
                 title="Export options"
                 id="options-menu-trigger"
               >
                 <i className="ri-upload-2-line export-icon"></i>
               </button>
-              
+
               {isExportDropdownOpen && (
                 <div className="options-dropdown-menu">
                   <div style={{ padding: "4px 0" }}>
                     <div className="menu-section-header">Export diagram</div>
-                    
+
                     <button
                       className="menu-item-light"
                       id="export-png-btn"
@@ -1228,14 +1230,14 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
             </div>
           </div>
         </header>
-      ) }
+      )}
 
       {/* Main split work area */}
       <div className="workspace-container">
-        
+
         {/* Left Side: Text Code Editor */}
         {!isPreview && viewMode !== 'diagram' && (
-          <div 
+          <div
             className="editor-sidebar"
             style={{ width: viewMode === 'code' ? '100vw' : `${editorWidth}px` }}
           >
@@ -1263,7 +1265,7 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
                 <span>Guidelines</span>
               </button>
             </div>
-            
+
             <div className="editor-scroll-container">
               <CodeMirror
                 value={code}
@@ -1278,7 +1280,7 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
 
         {/* Divider Resizer Gutter */}
         {!isPreview && viewMode === 'split' && (
-          <div 
+          <div
             className={`resizer-gutter ${isDragging ? 'dragging' : ''}`}
             onMouseDown={handleResizerMouseDown}
           />
@@ -1286,16 +1288,16 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
 
         {/* Right Side: Interactive JointJS Canvas */}
         {viewMode !== 'code' && (
-          <div 
+          <div
             className="canvas-container"
             ref={canvasContainerRef}
             onMouseDown={handleCanvasMouseDown}
-            style={{ 
-              width: isPreview 
+            style={{
+              width: isPreview
                 ? '100%'
-                : viewMode === 'diagram' 
-                  ? (isGuideOpen ? 'calc(100vw - 320px)' : '100vw') 
-                  : (isGuideOpen ? `calc(100vw - ${editorWidth}px - 5px - 320px)` : `calc(100vw - ${editorWidth}px - 5px)`) 
+                : viewMode === 'diagram'
+                  ? (isGuideOpen ? 'calc(100vw - 320px)' : '100vw')
+                  : (isGuideOpen ? `calc(100vw - ${editorWidth}px - 5px - 320px)` : `calc(100vw - ${editorWidth}px - 5px)`)
             }}
           >
             {/* Parse error alert box */}
@@ -1306,96 +1308,96 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
               </div>
             )}
 
-          {/* Paper Viewport */}
-          <div className="canvas-viewport">
-            <div 
-              ref={canvasElRef} 
-              className="joint-paper" 
-              style={{ 
-                transform: `translate(${translate.x}px, ${translate.y}px) scale(${zoom})`, 
-                transformOrigin: '0 0' 
-              }} 
-            />
-          </div>
+            {/* Paper Viewport */}
+            <div className="canvas-viewport">
+              <div
+                ref={canvasElRef}
+                className="joint-paper"
+                style={{
+                  transform: `translate(${translate.x}px, ${translate.y}px) scale(${zoom})`,
+                  transformOrigin: '0 0'
+                }}
+              />
+            </div>
 
-          {/* Empty Diagram Overlay (like UML) */}
-          {(parsedDSL.participants.length === 0 && parsedDSL.messages.length === 0 && !parseError) && (
-            <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', pointerEvents: 'none', zIndex: 10 }}>
-              <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
-                <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>Empty diagram</div>
-                <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Add a participant, or write Mermaid in the Code view.</div>
-                <button
-                  type="button"
-                  onClick={loadExample}
-                  style={{
-                    marginTop: 6,
-                    pointerEvents: 'auto',
-                    height: 28,
-                    padding: '0 14px',
-                    border: '1px solid var(--border-color)',
-                    borderRadius: 7,
-                    background: 'var(--bg-secondary)',
-                    color: 'var(--text-primary)',
-                    fontSize: 12,
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-                    boxShadow: 'var(--shadow-sm)',
-                    transition: 'all 0.15s ease',
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-tertiary)'; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-secondary)'; }}
-                >
-                  Use example
-                </button>
+            {/* Empty Diagram Overlay (like UML) */}
+            {(parsedDSL.participants.length === 0 && parsedDSL.messages.length === 0 && !parseError) && (
+              <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', pointerEvents: 'none', zIndex: 10 }}>
+                <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
+                  <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-primary)' }}>Empty diagram</div>
+                  <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>Add a participant, or write Mermaid in the Code view.</div>
+                  <button
+                    type="button"
+                    onClick={loadExample}
+                    style={{
+                      marginTop: 6,
+                      pointerEvents: 'auto',
+                      height: 28,
+                      padding: '0 14px',
+                      border: '1px solid var(--border-color)',
+                      borderRadius: 7,
+                      background: 'var(--bg-secondary)',
+                      color: 'var(--text-primary)',
+                      fontSize: 12,
+                      fontWeight: 500,
+                      cursor: 'pointer',
+                      fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+                      boxShadow: 'var(--shadow-sm)',
+                      transition: 'all 0.15s ease',
+                    }}
+                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-tertiary)'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-secondary)'; }}
+                  >
+                    Use example
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
-          {/* Canvas Bottom Hint */}
-          {!(parsedDSL.participants.length === 0 && parsedDSL.messages.length === 0) && (
-            <div className="canvas-hint">
-              Scroll to pan · ⌘/Ctrl + scroll to zoom · Click an element to edit
-            </div>
-          )}
+            {/* Canvas Bottom Hint */}
+            {!(parsedDSL.participants.length === 0 && parsedDSL.messages.length === 0) && (
+              <div className="canvas-hint">
+                Scroll to pan · ⌘/Ctrl + scroll to zoom · Click an element to edit
+              </div>
+            )}
 
-          {/* Floating Controls Toolbar */}
-          <div className="floating-toolbar">
-            <button className="icon-btn-light" onClick={handleZoomOut} title="Zoom Out (−)">
-              <i className="fa-solid fa-magnifying-glass-minus"></i>
-            </button>
-            <span className="zoom-indicator">{Math.round(zoom * 100)}%</span>
-            <button className="icon-btn-light" onClick={handleZoomIn} title="Zoom In (+)">
-              <i className="fa-solid fa-magnifying-glass-plus"></i>
-            </button>
-            {!isPreview && (
-              <>
-                <button className="icon-btn-light" onClick={handleZoomReset} title="Reset Zoom to 1:1">
-                  <i className="fa-solid fa-rotate-left"></i>
-                </button>
-                <button className="icon-btn-light" onClick={handleZoomFit} title="Fit to Screen">
-                  <i className="fa-solid fa-expand"></i>
-                </button>
-              </>
+            {/* Floating Controls Toolbar */}
+            <div className="floating-toolbar">
+              <button className="icon-btn-light" onClick={handleZoomOut} title="Zoom Out (−)">
+                <i className="fa-solid fa-magnifying-glass-minus"></i>
+              </button>
+              <span className="zoom-indicator">{Math.round(zoom * 100)}%</span>
+              <button className="icon-btn-light" onClick={handleZoomIn} title="Zoom In (+)">
+                <i className="fa-solid fa-magnifying-glass-plus"></i>
+              </button>
+              {!isPreview && (
+                <>
+                  <button className="icon-btn-light" onClick={handleZoomReset} title="Reset Zoom to 1:1">
+                    <i className="fa-solid fa-rotate-left"></i>
+                  </button>
+                  <button className="icon-btn-light" onClick={handleZoomFit} title="Fit to Screen">
+                    <i className="fa-solid fa-expand"></i>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Properties Panel for Selected Component */}
+            {selectedItem && (
+              <SequencePropertiesPanel
+                selectedItem={selectedItem}
+                participants={parsedDSL.participants}
+                onUpdateParticipant={handleUpdateParticipant}
+                onDeleteParticipant={handleDeleteParticipant}
+                onUpdateMessage={handleUpdateMessage}
+                onDeleteMessage={handleDeleteMessage}
+                onUpdateNote={handleUpdateNote}
+                onDeleteNote={handleDeleteNote}
+                onClose={() => setSelectedItem(null)}
+              />
             )}
           </div>
-
-          {/* Properties Panel for Selected Component */}
-          {selectedItem && (
-            <SequencePropertiesPanel
-              selectedItem={selectedItem}
-              participants={parsedDSL.participants}
-              onUpdateParticipant={handleUpdateParticipant}
-              onDeleteParticipant={handleDeleteParticipant}
-              onUpdateMessage={handleUpdateMessage}
-              onDeleteMessage={handleDeleteMessage}
-              onUpdateNote={handleUpdateNote}
-              onDeleteNote={handleDeleteNote}
-              onClose={() => setSelectedItem(null)}
-            />
-          )}
-        </div>
-      )}
+        )}
 
         {/* Right Sidebar: DSL Syntax Guide & AI Context */}
         {isGuideOpen && (
@@ -1411,28 +1413,28 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
             </div>
 
             <div className="guide-tabs">
-              <button 
-                className={guideTab === 'syntax' ? 'active' : ''} 
+              <button
+                className={guideTab === 'syntax' ? 'active' : ''}
                 onClick={() => setGuideTab('syntax')}
               >
                 DSL Syntax
               </button>
-              <button 
-                className={guideTab === 'ai' ? 'active' : ''} 
+              <button
+                className={guideTab === 'ai' ? 'active' : ''}
                 onClick={() => setGuideTab('ai')}
               >
                 AI Context
               </button>
             </div>
-            
+
             {guideTab === 'syntax' && (
               <div className="guide-content">
                 <div className="guide-section">
                   <h4>1. Defining Components</h4>
                   <p>Declare your participants at the top of the diagram:</p>
                   <div className="guide-code-block">
-                    actor User as Customer<br/>
-                    participant Web as Web App<br/>
+                    actor User as Customer<br />
+                    participant Web as Web App<br />
                     database DB as Database
                   </div>
                   <p><strong>Custom Styling:</strong> Provide background, border, and text colors inside brackets:</p>
@@ -1467,7 +1469,7 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
                   <h4>3. Activation Records</h4>
                   <p>Show when a component is actively processing a request:</p>
                   <div className="guide-code-block">
-                    activate Web [bg: #eff6ff, border: #3b82f6]<br/>
+                    activate Web [bg: #eff6ff, border: #3b82f6]<br />
                     deactivate Web
                   </div>
                 </div>
@@ -1476,10 +1478,10 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
                   <h4>4. Conditional Blocks</h4>
                   <p>Wrap messages in alt/else segments to show logical choices:</p>
                   <div className="guide-code-block">
-                    alt in stock<br/>
-                    &nbsp;&nbsp;API -> DB: Query<br/>
-                    else out of stock<br/>
-                    &nbsp;&nbsp;API --> User: Error<br/>
+                    alt in stock<br />
+                    &nbsp;&nbsp;API -> DB: Query<br />
+                    else out of stock<br />
+                    &nbsp;&nbsp;API --> User: Error<br />
                     end
                   </div>
                 </div>
@@ -1488,7 +1490,7 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
                   <h4>5. Note Blocks</h4>
                   <p>Add annotations over or relative to lifelines:</p>
                   <div className="guide-code-block">
-                    note over API: Process data<br/>
+                    note over API: Process data<br />
                     note left of Web: Validate [bg: #fef9c3]
                   </div>
                 </div>
@@ -1500,8 +1502,8 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
                 <div className="guide-section" style={{ display: 'flex', flexDirection: 'column', gap: '8px', height: '100%' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <h4 style={{ margin: 0 }}>AI Prompt Context</h4>
-                    <button 
-                      className="export-icon-btn" 
+                    <button
+                      className="export-icon-btn"
                       onClick={handleCopyAIContext}
                       title="Copy AI context prompt to clipboard"
                       style={{ width: 'auto', padding: '0 8px', gap: '4px', fontSize: '11px', height: '24px', display: 'flex', alignItems: 'center' }}
@@ -1513,14 +1515,14 @@ When asked to generate a sequence diagram, only output the raw DSL code. Do not 
                   <p style={{ fontSize: '11px', color: 'var(--text-secondary)', margin: '4px 0 8px' }}>
                     Copy this instruction context and paste it to ChatGPT/Claude/Gemini to get perfect sequence diagram code.
                   </p>
-                  <div 
-                    className="guide-code-block" 
-                    style={{ 
-                      fontSize: '11px', 
-                      whiteSpace: 'pre-wrap', 
-                      wordBreak: 'break-word', 
-                      maxHeight: 'calc(100vh - 200px)', 
-                      overflowY: 'auto', 
+                  <div
+                    className="guide-code-block"
+                    style={{
+                      fontSize: '11px',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                      maxHeight: 'calc(100vh - 200px)',
+                      overflowY: 'auto',
                       fontFamily: "'JetBrains Mono', monospace",
                       padding: '10px',
                       borderRadius: '6px',

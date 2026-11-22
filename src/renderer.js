@@ -214,15 +214,30 @@ export async function renderSequenceDiagram({ code, paperEl, theme }) {
 
       // Style corresponding descending lifeline line (Mermaid renders lifelines in reverse order)
       const lifelineIdx = numP - 1 - idx;
-      if (lifelines[lifelineIdx]) {
-        lifelines[lifelineIdx].setAttribute('data-component-type', 'participant');
-        lifelines[lifelineIdx].setAttribute('data-component-alias', alias);
-        lifelines[lifelineIdx].setAttribute('data-component-index', String(idx));
-        lifelines[lifelineIdx].classList.add('seq-selectable');
-        lifelines[lifelineIdx].style.cursor = 'pointer';
+      const lifelineEl = lifelines[lifelineIdx];
+      if (lifelineEl) {
+        lifelineEl.setAttribute('data-component-type', 'participant');
+        lifelineEl.setAttribute('data-component-alias', alias);
+        lifelineEl.setAttribute('data-component-index', String(idx));
+        lifelineEl.classList.add('seq-selectable');
+        lifelineEl.style.cursor = 'pointer';
         if (border) {
-          lifelines[lifelineIdx].style.setProperty('stroke', border, 'important');
+          lifelineEl.style.setProperty('stroke', border, 'important');
         }
+
+        const lineHitbox = lifelineEl.cloneNode(false);
+        lineHitbox.removeAttribute('id');
+        lineHitbox.removeAttribute('stroke-dasharray');
+        lineHitbox.setAttribute('class', 'seq-selectable seq-hitbox');
+        lineHitbox.setAttribute('data-component-type', 'participant');
+        lineHitbox.setAttribute('data-component-alias', alias);
+        lineHitbox.setAttribute('data-component-index', String(idx));
+        lineHitbox.style.setProperty('stroke', 'transparent', 'important');
+        lineHitbox.style.setProperty('stroke-width', '18px', 'important');
+        lineHitbox.style.setProperty('fill', 'none', 'important');
+        lineHitbox.style.setProperty('cursor', 'pointer', 'important');
+        lineHitbox.style.setProperty('pointer-events', 'stroke', 'important');
+        lifelineEl.parentNode.insertBefore(lineHitbox, lifelineEl);
       }
     });
 
@@ -265,12 +280,56 @@ export async function renderSequenceDiagram({ code, paperEl, theme }) {
       return cls.includes('messageText');
     });
 
-    // Tag all message lines and texts for interactivity
+    // Disable pointer-events on markers so they never intercept or block clicks
+    paperEl.querySelectorAll('marker').forEach(m => {
+      m.style.pointerEvents = 'none';
+      m.querySelectorAll('*').forEach(el => { el.style.pointerEvents = 'none'; });
+    });
+
+    // Tag all message lines and texts for interactivity + create wide hit-box for lines
     messageLines.forEach((lineEl, idx) => {
       lineEl.setAttribute('data-component-type', 'message');
       lineEl.setAttribute('data-component-index', String(idx));
       lineEl.classList.add('seq-selectable');
       lineEl.style.cursor = 'pointer';
+
+      // Create a generous 26px invisible hit-box so hovering on or near the arrow
+      // immediately triggers the pointer cursor and selection instead of canvas drag
+      const hitbox = lineEl.cloneNode(false);
+      hitbox.removeAttribute('id');
+      hitbox.removeAttribute('marker-start');
+      hitbox.removeAttribute('marker-end');
+      hitbox.removeAttribute('stroke-dasharray');
+      hitbox.setAttribute('class', 'seq-selectable seq-hitbox');
+      hitbox.setAttribute('data-component-type', 'message');
+      hitbox.setAttribute('data-component-index', String(idx));
+      hitbox.style.setProperty('stroke', 'transparent', 'important');
+      hitbox.style.setProperty('stroke-width', '26px', 'important');
+      hitbox.style.setProperty('stroke-linecap', 'round', 'important');
+      hitbox.style.setProperty('fill', 'none', 'important');
+      hitbox.style.setProperty('cursor', 'pointer', 'important');
+      hitbox.style.setProperty('pointer-events', 'stroke', 'important');
+      lineEl.parentNode.insertBefore(hitbox, lineEl);
+
+      // Synchronize hover state between line and text
+      const textEl = messageTexts[idx];
+      const addHover = () => {
+        lineEl.classList.add('seq-hovered');
+        if (textEl) textEl.classList.add('seq-hovered');
+      };
+      const removeHover = () => {
+        lineEl.classList.remove('seq-hovered');
+        if (textEl) textEl.classList.remove('seq-hovered');
+      };
+
+      hitbox.addEventListener('mouseenter', addHover);
+      hitbox.addEventListener('mouseleave', removeHover);
+      lineEl.addEventListener('mouseenter', addHover);
+      lineEl.addEventListener('mouseleave', removeHover);
+      if (textEl) {
+        textEl.addEventListener('mouseenter', addHover);
+        textEl.addEventListener('mouseleave', removeHover);
+      }
     });
 
     messageTexts.forEach((textEl, idx) => {
