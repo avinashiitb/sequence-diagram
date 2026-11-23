@@ -12,16 +12,21 @@ export const COLOR_PRESETS = [
 ];
 
 export const ARROW_OPTIONS = [
-  { key: '->', label: 'Solid (Synch)', desc: 'Synchronous request' },
-  { key: '-->', label: 'Dashed (Return)', desc: 'Asynchronous response' },
-  { key: '->>', label: 'Solid Arrow', desc: 'Direct call' },
-  { key: '-->>', label: 'Dashed Arrow', desc: 'Reply' },
+  { key: '->', op: '->', label: 'Sync request', desc: 'Synchronous request' },
+  { key: '-->', op: '-->', label: 'Async reply', desc: 'Asynchronous response' },
+  { key: '->>', op: '->>', label: 'Direct call', desc: 'Direct call' },
+  { key: '-->>', op: '-->>', label: 'Dashed reply', desc: 'Reply' },
 ];
 
 export const PARTICIPANT_KINDS = [
-  { key: 'participant', label: 'Participant', icon: 'ri-computer-line' },
-  { key: 'actor', label: 'Actor', icon: 'ri-user-line' },
-  { key: 'database', label: 'Database', icon: 'ri-database-2-line' },
+  { key: 'participant', label: 'Participant', letter: 'P', hue: 255, icon: 'ri-computer-line' },
+  { key: 'actor', label: 'Actor', letter: 'A', hue: 155, icon: 'ri-user-line' },
+  { key: 'database', label: 'Database', letter: 'D', hue: 320, icon: 'ri-database-2-line' },
+];
+
+export const SEQUENCE_ADD_ITEMS = [
+  ...PARTICIPANT_KINDS,
+  { key: 'note', label: 'Note', letter: 'N', hue: 75, icon: 'ri-sticky-note-line' },
 ];
 
 export const NOTE_PLACEMENTS = [
@@ -30,12 +35,11 @@ export const NOTE_PLACEMENTS = [
   { key: 'right of', label: 'Right of' },
 ];
 
-// Helper to parse bracket styles: [bg: #fff, border: #333, color: #111, moving: true]
 export function parseBracketStyles(styleString) {
   if (!styleString) return {};
   const styles = {};
   const parts = styleString.split(',');
-  parts.forEach(part => {
+  parts.forEach((part) => {
     const kv = part.split(':');
     if (kv.length === 2) {
       const k = kv[0].trim().toLowerCase();
@@ -46,22 +50,21 @@ export function parseBracketStyles(styleString) {
   return styles;
 }
 
-// Helper to format styles object back to bracket string: [bg: #fff, border: #000]
 export function formatBracketStyles(styles) {
   if (!styles || typeof styles !== 'object') return '';
   const entries = [];
-  
+
   if (styles.bg) entries.push(`bg: ${styles.bg}`);
   else if (styles.fill) entries.push(`bg: ${styles.fill}`);
-  
+
   if (styles.border) entries.push(`border: ${styles.border}`);
   else if (styles.stroke) entries.push(`border: ${styles.stroke}`);
-  
+
   if (styles.color) entries.push(`color: ${styles.color}`);
   else if (styles.textcolor || styles.textColor) entries.push(`color: ${styles.textcolor || styles.textColor}`);
 
   if (styles.labelcolor || styles.labelColor) entries.push(`labelcolor: ${styles.labelcolor || styles.labelColor}`);
-  
+
   if (styles.moving === true || styles.moving === 'true') {
     entries.push('moving: true');
   }
@@ -87,11 +90,10 @@ export function parseSequenceDSL(code) {
 
   lines.forEach((rawLine, lineIndex) => {
     const line = rawLine.trim();
-    if (!line || line.startsWith('//') || line.startsWith('#')) return;
+    if (!line || line.startsWith('//') || line.startsWith('#') || line.startsWith('%%')) return;
     if (line.toLowerCase().replace(/\s/g, '') === 'sequencediagram') return;
     if (line.toLowerCase().startsWith('title:')) return;
 
-    // 1. Participant Declaration
     const declMatch = line.match(declRegex);
     if (declMatch) {
       const kind = declMatch[1].toLowerCase();
@@ -111,7 +113,6 @@ export function parseSequenceDSL(code) {
       return;
     }
 
-    // 2. Note
     const noteMatch = line.match(noteRegex);
     if (noteMatch) {
       const placement = noteMatch[1].toLowerCase();
@@ -131,7 +132,6 @@ export function parseSequenceDSL(code) {
       return;
     }
 
-    // 3. Message
     const msgMatch = line.match(msgRegex);
     if (msgMatch) {
       const from = msgMatch[1].trim();
@@ -153,7 +153,6 @@ export function parseSequenceDSL(code) {
       return;
     }
 
-    // 4. Activation
     const actMatch = line.match(actRegex);
     if (actMatch) {
       const action = actMatch[1].toLowerCase();
@@ -175,22 +174,116 @@ export function parseSequenceDSL(code) {
 }
 
 /**
- * Updates a participant in the code:
- * - If alias changed, updates declarations and all referencing messages, notes, and activations!
- * - Updates kind (participant, actor, database), label, and styles.
+ * Adds a new participant/actor/database to Sequence DSL code.
  */
+export function addParticipantToCode(code, kind = 'participant') {
+  const parsed = parseSequenceDSL(code);
+  const existing = parsed.participants;
+  const baseAlias = kind === 'actor' ? 'User' : kind === 'database' ? 'DB' : 'Service';
+  let idx = existing.length + 1;
+  const takenAliases = new Set(existing.map((p) => p.alias.toLowerCase()));
+  let alias = takenAliases.has(baseAlias.toLowerCase()) ? `${baseAlias}${idx}` : baseAlias;
+  while (takenAliases.has(alias.toLowerCase())) {
+    idx += 1;
+    alias = `${baseAlias}${idx}`;
+  }
+
+  const label =
+    kind === 'actor'
+      ? `Actor ${idx}`
+      : kind === 'database'
+      ? `Database ${idx}`
+      : `${alias}`;
+
+  const styles =
+    kind === 'actor'
+      ? { bg: '#eff6ff', border: '#3b82f6', color: '#1e40af' }
+      : kind === 'database'
+      ? { bg: '#fdf2f8', border: '#ec4899', color: '#9d174d' }
+      : { bg: '#f0fdf4', border: '#22c55e', color: '#166534' };
+
+  const declLine = `${kind} ${alias} as ${label}${formatBracketStyles(styles)}`;
+  const lines = (code || '').split('\n');
+
+  let insertAt = 0;
+  if (existing.length > 0) {
+    insertAt = existing[existing.length - 1].lineIndex + 1;
+  } else {
+    const headerIdx = lines.findIndex(
+      (l) => l.trim().toLowerCase() === 'sequencediagram' || l.trim().toLowerCase().startsWith('title:')
+    );
+    insertAt = headerIdx !== -1 ? headerIdx + 1 : 0;
+  }
+
+  lines.splice(insertAt, 0, declLine);
+  return {
+    code: lines.join('\n'),
+    participant: { type: 'participant', kind, alias, label, styles, index: existing.length },
+  };
+}
+
+/**
+ * Adds a new note to Sequence DSL code.
+ */
+export function addNoteToCode(code, { placement = 'over', target, text = 'Note description' } = {}) {
+  const parsed = parseSequenceDSL(code);
+  const resolvedTarget = target || parsed.participants[0]?.alias || 'Service';
+  const styles = { bg: '#fef9c3', border: '#eab308', color: '#713f12' };
+  const lines = (code || '').split('\n');
+  while (lines.length > 1 && lines[lines.length - 1].trim() === '') {
+    lines.pop();
+  }
+  lines.push(`note ${placement} ${resolvedTarget}: ${text}${formatBracketStyles(styles)}`);
+  return {
+    code: lines.join('\n') + '\n',
+    note: {
+      type: 'note',
+      placement,
+      target: resolvedTarget,
+      text,
+      styles,
+      index: parsed.notes.length,
+    },
+  };
+}
+
+/**
+ * Adds a message between two participants.
+ */
+export function addMessageToCode(code, { from, to, arrow = '->', text = 'Request', styles = null }) {
+  const parsed = parseSequenceDSL(code);
+  const lines = (code || '').split('\n');
+  while (lines.length > 1 && lines[lines.length - 1].trim() === '') {
+    lines.pop();
+  }
+  const styleStr = styles ? formatBracketStyles(styles) : '';
+  lines.push(`${from} ${arrow} ${to}: ${text}${styleStr}`);
+  return {
+    code: lines.join('\n') + '\n',
+    message: {
+      type: 'message',
+      from,
+      arrow,
+      to,
+      text,
+      styles: styles || {},
+      index: parsed.messages.length,
+    },
+  };
+}
+
 export function updateParticipantInCode(code, oldAlias, patch) {
   const lines = (code || '').split('\n');
   const parsed = parseSequenceDSL(code);
-  const p = parsed.participants.find(item => item.alias.toLowerCase() === oldAlias.toLowerCase());
+  const p = parsed.participants.find((item) => item.alias.toLowerCase() === oldAlias.toLowerCase());
   if (!p) return code;
 
-  const newAlias = (patch.alias !== undefined ? patch.alias.trim().replace(/\s+/g, '_') : p.alias) || p.alias;
+  const newAlias =
+    (patch.alias !== undefined ? patch.alias.trim().replace(/\s+/g, '_') : p.alias) || p.alias;
   const newKind = patch.kind || p.kind || 'participant';
   const newLabel = patch.label !== undefined ? patch.label.trim() : p.label;
   const newStyles = patch.styles ? { ...p.styles, ...patch.styles } : p.styles;
 
-  // Build new declaration line
   let decl = `${newKind} ${newAlias}`;
   if (newLabel && newLabel !== newAlias) {
     decl += ` as ${newLabel}`;
@@ -200,20 +293,19 @@ export function updateParticipantInCode(code, oldAlias, patch) {
 
   lines[p.lineIndex] = decl;
 
-  // If alias was renamed, replace all references across messages, notes, and activations
   if (newAlias !== oldAlias) {
     const aliasRegex = new RegExp(`\\b${escapeRegExp(oldAlias)}\\b`, 'g');
-    parsed.messages.forEach(m => {
+    parsed.messages.forEach((m) => {
       if (m.from === oldAlias || m.to === oldAlias) {
         lines[m.lineIndex] = lines[m.lineIndex].replace(aliasRegex, newAlias);
       }
     });
-    parsed.notes.forEach(n => {
+    parsed.notes.forEach((n) => {
       if (n.target === oldAlias) {
         lines[n.lineIndex] = lines[n.lineIndex].replace(aliasRegex, newAlias);
       }
     });
-    parsed.activations.forEach(a => {
+    parsed.activations.forEach((a) => {
       if (a.target === oldAlias) {
         lines[a.lineIndex] = lines[a.lineIndex].replace(aliasRegex, newAlias);
       }
@@ -223,22 +315,16 @@ export function updateParticipantInCode(code, oldAlias, patch) {
   return lines.join('\n');
 }
 
-/**
- * Deletes a participant from code.
- */
 export function deleteParticipantFromCode(code, alias) {
   const lines = (code || '').split('\n');
   const parsed = parseSequenceDSL(code);
-  const p = parsed.participants.find(item => item.alias.toLowerCase() === alias.toLowerCase());
+  const p = parsed.participants.find((item) => item.alias.toLowerCase() === alias.toLowerCase());
   if (!p) return code;
 
   lines.splice(p.lineIndex, 1);
   return lines.join('\n');
 }
 
-/**
- * Updates a message line in the code by index.
- */
 export function updateMessageInCode(code, messageIndex, patch) {
   const lines = (code || '').split('\n');
   const parsed = parseSequenceDSL(code);
@@ -259,9 +345,6 @@ export function updateMessageInCode(code, messageIndex, patch) {
   return lines.join('\n');
 }
 
-/**
- * Deletes a message line from code by index.
- */
 export function deleteMessageFromCode(code, messageIndex) {
   const lines = (code || '').split('\n');
   const parsed = parseSequenceDSL(code);
@@ -272,9 +355,6 @@ export function deleteMessageFromCode(code, messageIndex) {
   return lines.join('\n');
 }
 
-/**
- * Updates a note line in code by index.
- */
 export function updateNoteInCode(code, noteIndex, patch) {
   const lines = (code || '').split('\n');
   const parsed = parseSequenceDSL(code);
@@ -294,9 +374,6 @@ export function updateNoteInCode(code, noteIndex, patch) {
   return lines.join('\n');
 }
 
-/**
- * Deletes a note line from code by index.
- */
 export function deleteNoteFromCode(code, noteIndex) {
   const lines = (code || '').split('\n');
   const parsed = parseSequenceDSL(code);
@@ -311,7 +388,44 @@ function escapeRegExp(string) {
   return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// Built-in Examples / Templates
+/**
+ * Syntax tokenizer for Sequence DSL lines (matching ClassCodeEditor token categories).
+ */
+export function tokenizeSequenceLine(line) {
+  if (/^\s*(%%|\/\/|#)/.test(line)) return [{ k: 'comment', t: line }];
+  if (/^\s*title:/i.test(line)) {
+    const idx = line.indexOf(':');
+    return [
+      { k: 'keyword', t: line.slice(0, idx + 1) },
+      { k: 'string', t: line.slice(idx + 1) },
+    ];
+  }
+  const tokens = [];
+  const rx = /(\[[^\]]*\]|\b(?:sequenceDiagram|participant|actor|database|activate|deactivate|note|over|left of|right of|as|alt|else|opt|loop|par|and|end)\b|-->>|->>|-->|->|:)/gi;
+  let last = 0;
+  let m;
+  let afterColon = false;
+  while ((m = rx.exec(line)) !== null) {
+    if (m.index > last) {
+      const seg = line.slice(last, m.index);
+      tokens.push({ k: afterColon ? 'string' : 'className', t: seg });
+    }
+    const v = m[0];
+    if (v.startsWith('[')) tokens.push({ k: 'annotation', t: v });
+    else if (v === ':') {
+      tokens.push({ k: 'brace', t: v });
+      afterColon = true;
+    } else if (/^(-->>|->>|-->|->)$/.test(v)) tokens.push({ k: 'operator', t: v });
+    else tokens.push({ k: 'keyword', t: v });
+    last = m.index + v.length;
+  }
+  if (last < line.length) {
+    const tail = line.slice(last);
+    tokens.push({ k: afterColon ? 'string' : 'plain', t: tail });
+  }
+  return tokens.length ? tokens : [{ k: 'plain', t: line }];
+}
+
 export const SEQUENCE_TEMPLATES = [
   {
     id: 'auth',
@@ -326,7 +440,7 @@ participant API as Gateway Service [bg: #f0fdf4, border: #22c55e, color: #166534
 database DB as Primary Database [bg: #fdf2f8, border: #ec4899, color: #9d174d]
 
 User -> App: Enter username & password
-App -> API: POST /auth/login (user, pass) [color: #4f46e5, moving: true]
+App -> API: POST /auth/login (user, pass) [color: #2f6bd6, moving: true]
 activate API [bg: #22c55e, border: #166534]
 
 note over API: Validate credentials\\nand hash passwords [bg: #fef9c3, border: #eab308, color: #713f12]
@@ -345,109 +459,6 @@ else Failure
 end
 
 deactivate API
-App --> User: Render dashboard interface [color: #4f46e5, moving: true]`
+App --> User: Render dashboard interface [color: #2f6bd6, moving: true]`,
   },
-  {
-    id: 'checkout',
-    title: 'E-Commerce Checkout & Payment',
-    badge: 'PAY',
-    desc: 'Shopping cart checkout, payment gateway intent, 3D secure verification, and order processing.',
-    code: `title: E-Commerce Checkout & Payment
-
-actor Customer as Shopper [bg: #eff6ff, border: #3b82f6, color: #1e40af]
-participant Store as Online Store [bg: #f0fdf4, border: #22c55e, color: #166534]
-participant Payment as Stripe Gateway [bg: #faf5ff, border: #a855f7, color: #6b21a8]
-database DB as Orders DB [bg: #fdf2f8, border: #ec4899, color: #9d174d]
-
-Customer -> Store: Click Checkout ($120.00)
-activate Store [bg: #22c55e, border: #166534]
-
-Store -> Payment: Create PaymentIntent ($120) [color: #a855f7, moving: true]
-activate Payment [bg: #a855f7, border: #6b21a8]
-Payment --> Store: client_secret returned [color: #64748b]
-deactivate Payment
-
-Store --> Customer: Display Payment Modal [color: #22c55e]
-
-Customer -> Payment: Submit Card Details [color: #3b82f6, moving: true]
-activate Payment [bg: #a855f7, border: #6b21a8]
-
-note over Payment: 3D Secure / Fraud Check [bg: #fef9c3, border: #eab308, color: #713f12]
-
-alt Payment Approved
-  Payment --> Customer: Payment Succeeded [color: #22c55e]
-  Payment -> Store: Webhook: charge.successful [color: #a855f7, moving: true]
-  Store -> DB: Save Order as PAID [color: #ec4899]
-  Store --> Customer: Send confirmation email [color: #22c55e]
-else Payment Declined
-  Payment --> Customer: 402 Card Declined [color: #ef4444]
-end
-
-deactivate Payment
-deactivate Store`
-  },
-  {
-    id: 'microservices',
-    title: 'Microservices Order Lifecycle',
-    badge: 'SVC',
-    desc: 'API gateway dispatch, inventory reservation, and multi-service order fulfillment flow.',
-    code: `title: Microservices Order Lifecycle
-
-actor Client as Mobile App [bg: #eff6ff, border: #3b82f6, color: #1e40af]
-participant Gateway as API Gateway [bg: #fcf7f2, border: #f97316, color: #9a3412]
-participant OrderSvc as Order Service [bg: #f0fdf4, border: #22c55e, color: #166534]
-participant StockSvc as Inventory Service [bg: #faf5ff, border: #a855f7, color: #6b21a8]
-database OrderDB as Order Database [bg: #fdf2f8, border: #ec4899, color: #9d174d]
-
-Client -> Gateway: POST /orders (items, address) [moving: true]
-activate Gateway [bg: #f97316, border: #9a3412]
-
-Gateway -> OrderSvc: Forward request [color: #f97316]
-activate OrderSvc [bg: #22c55e, border: #166534]
-
-OrderSvc -> StockSvc: Reserve inventory [color: #a855f7, moving: true]
-activate StockSvc [bg: #a855f7, border: #6b21a8]
-StockSvc --> OrderSvc: Items reserved [color: #22c55e]
-deactivate StockSvc
-
-OrderSvc -> OrderDB: INSERT order record [color: #ec4899, moving: true]
-OrderDB --> OrderSvc: Order #8921 created [color: #64748b]
-
-OrderSvc --> Gateway: 201 Created (Order #8921) [color: #22c55e]
-deactivate OrderSvc
-
-Gateway --> Client: Display order confirmation [color: #3b82f6]
-deactivate Gateway`
-  },
-  {
-    id: 'webhook',
-    title: 'Asynchronous Webhook & Event Queue',
-    badge: 'QUEUE',
-    desc: 'Incoming webhook validation, message broker ingestion, and async worker processing.',
-    code: `title: Asynchronous Webhook & Event Queue
-
-participant Source as External API [bg: #eff6ff, border: #3b82f6, color: #1e40af]
-participant Ingress as Ingress Worker [bg: #fcf7f2, border: #f97316, color: #9a3412]
-participant Queue as Kafka Broker [bg: #faf5ff, border: #a855f7, color: #6b21a8]
-participant Consumer as Background Consumer [bg: #f0fdf4, border: #22c55e, color: #166534]
-database DB as Primary Store [bg: #fdf2f8, border: #ec4899, color: #9d174d]
-
-Source -> Ingress: POST /webhook/events [moving: true]
-activate Ingress [bg: #f97316, border: #9a3412]
-
-note over Ingress: Verify HMAC signature [bg: #fef9c3, border: #eab308, color: #713f12]
-
-Ingress -> Queue: Publish event (topic: incoming_events) [color: #a855f7, moving: true]
-Ingress --> Source: 202 Accepted (event_id) [color: #22c55e]
-deactivate Ingress
-
-Queue -> Consumer: Poll batch [color: #a855f7, moving: true]
-activate Consumer [bg: #22c55e, border: #166534]
-
-Consumer -> DB: Upsert processed event [color: #ec4899, moving: true]
-DB --> Consumer: OK [color: #64748b]
-
-Consumer -> Queue: Commit offset [color: #a855f7]
-deactivate Consumer`
-  }
 ];

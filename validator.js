@@ -1,33 +1,133 @@
 /**
- * DevScribe Sequence Diagram Plugin - Document Validator & Transformer
+ * DevScribe Sequence & Flow Diagram Plugin - Document Validator & Transformer
  *
- * Normalizes raw LLM content into standard DevScribe sequence-diagram document blocks.
- * Resilient against markdown fences, JSON wrappers, or extra explanation text.
+ * Normalizes raw LLM / MCP content (both Mermaid Flowchart DSL and Sequence Diagram DSL)
+ * into standard DevScribe `sequence-diagram` document blocks.
+ * Resilient against markdown fences, JSON wrappers, `graph` aliases, and unquoted special chars.
  */
 
 /**
- * Cleans sequence diagram DSL code from raw LLM output
- * @param {string} rawText 
- * @returns {string} Cleaned sequence diagram DSL
+ * Auto-quotes unquoted flowchart node labels that contain parentheses or colons
+ * so Mermaid's parser never fails on e.g. `Step1[Call login() API]`.
+ * @param {string} code
+ * @returns {string}
+ */
+function sanitizeFlowchartDsl(code) {
+  const lines = String(code || '').split('\n');
+  const shapes = [
+    ['([', '])'],
+    ['[[', ']]'],
+    ['[(', ')]'],
+    ['((', '))'],
+    ['{{', '}}'],
+    ['[', ']'],
+    ['{', '}'],
+    ['(', ')'],
+  ];
+
+  return lines
+    .map((rawLine) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed || trimmed.startsWith('%%') || trimmed.startsWith('//')) return rawLine;
+      // Normalize `graph TD` -> `flowchart TD`
+      const graphHeader = rawLine.match(/^(\s*)graph\s+(TD|TB|LR|RL|BT)\b(.*)$/i);
+      if (graphHeader) {
+        return `${graphHeader[1]}flowchart ${graphHeader[2].toUpperCase() === 'TB' ? 'TD' : graphHeader[2].toUpperCase()}${graphHeader[3] || ''}`;
+      }
+
+      // Check standalone node declaration with optional trailing [bg: ..., border: ..., color: ...]
+      const styleSuffixMatch = rawLine.match(/(\s*\[(?:bg|fill|border|stroke|color)\s*:[^\]]*\]\s*)$/i);
+      const styleSuffix = styleSuffixMatch ? styleSuffixMatch[1] : '';
+      const corePart = styleSuffix ? rawLine.slice(0, rawLine.length - styleSuffix.length) : rawLine;
+
+      // Skip edge lines
+      if (/-->|-\.->|==>|---/.test(corePart)) return rawLine;
+
+      const idMatch = corePart.match(/^(\s*[a-zA-Z0-9_-]+)(.+)$/);
+      if (!idMatch) return rawLine;
+
+      const prefix = idMatch[1];
+      const body = idMatch[2].trim();
+
+      for (const [open, close] of shapes) {
+        if (body.startsWith(open) && body.endsWith(close)) {
+          const inner = body.slice(open.length, body.length - close.length).trim();
+          if (
+            inner &&
+            !inner.startsWith('"') &&
+            !inner.endsWith('"') &&
+            /[()[\]{}:;/]/.test(inner)
+          ) {
+            const safeInner = inner.replace(/"/g, "'");
+            return `${prefix}${open}"${safeInner}"${close}${styleSuffix}`;
+          }
+          break;
+        }
+      }
+
+      return rawLine;
+    })
+    .join('\n');
+}
+
+/**
+ * Detects whether DSL text represents a Flow Diagram ('flow') or Sequence Diagram ('sequence').
+ * @param {string} code
+ * @param {string} [explicitType]
+ * @returns {'flow' | 'sequence'}
+ */
+function detectDiagramType(code, explicitType) {
+  if (explicitType === 'flow' || explicitType === 'flowchart') return 'flow';
+  if (explicitType === 'sequence') return 'sequence';
+
+  const trimmed = String(code || '').trim();
+  const firstMeaningful = trimmed
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith('%%') && !l.startsWith('//') && !l.startsWith('#')) || '';
+
+  if (/^(flowchart|graph)\b/i.test(firstMeaningful)) return 'flow';
+  if (/^sequenceDiagram\b/i.test(firstMeaningful) || /^title\s*:/i.test(firstMeaningful)) return 'sequence';
+  if (/^\s*(participant|actor|database)\s+/im.test(trimmed)) return 'sequence';
+  if (/-->\|[^|]+\||-\.->|==>/.test(trimmed)) return 'flow';
+
+  return 'sequence';
+}
+
+/**
+ * Cleans diagram DSL code from raw LLM or MCP output.
+ * @param {string} rawText
+ * @returns {string}
  */
 function cleanSequenceDsl(rawText) {
-  if (typeof rawText !== "string") return "";
+  if (typeof rawText !== 'string') return '';
   let text = rawText.trim();
 
-  // Strip markdown code fences (e.g. ```sequence ... ```, ```mermaid ... ```, ``` ... ```)
-  if (text.startsWith("```")) {
-    text = text.replace(/^```[a-zA-Z0-9_-]*\s*\n?/, "").replace(/\n?```\s*$/, "").trim();
+  // Strip markdown code fences (```mermaid, ```flowchart, ```sequence, ```)
+  if (text.startsWith('```')) {
+    text = text
+      .replace(/^```[a-zA-Z0-9_-]*\s*\n?/, '')
+      .replace(/\n?```\s*$/, '')
+      .trim();
+  } else {
+    const fencedMatch = text.match(/```(?:mermaid|flowchart|sequence|dsl)?\s*\n([\s\S]*?)\n?```/i);
+    if (fencedMatch && fencedMatch[1]) {
+      text = fencedMatch[1].trim();
+    }
   }
 
-  // If wrapped in a JSON block or payload, extract 'code' field
-  if (text.startsWith("{") && text.endsWith("}")) {
+  // Unwrap JSON wrapper if passed as stringified JSON
+  if (text.startsWith('{') && text.endsWith('}')) {
     try {
       const parsed = JSON.parse(text);
-      if (parsed.code && typeof parsed.code === "string") {
+      if (parsed.code && typeof parsed.code === 'string') {
         return cleanSequenceDsl(parsed.code);
       }
-      if (parsed.data && typeof parsed.data === "object" && parsed.data.code) {
+      if (parsed.data && typeof parsed.data === 'object' && typeof parsed.data.code === 'string') {
         return cleanSequenceDsl(parsed.data.code);
+      }
+      if (typeof parsed.content === 'string') {
+        return cleanSequenceDsl(parsed.content);
       }
     } catch (_) {}
   }
@@ -36,56 +136,96 @@ function cleanSequenceDsl(rawText) {
 }
 
 /**
- * Validates and transforms raw LLM content or input into sequence-diagram document payload
- * @param {string|Object|Array} rawContent 
- * @returns {Array<Object>} Document blocks
+ * Validates and transforms raw LLM or MCP content into `sequence-diagram` document blocks.
+ * @param {string|Object|Array} rawContent
+ * @returns {Array<Object>}
  */
 function validateAndTransform(rawContent) {
-  // If already in standard DevScribe block format, return as is
   if (Array.isArray(rawContent) && rawContent.length > 0 && rawContent[0]) {
     const firstBlock = rawContent[0];
-    if (firstBlock.type === "sequence-diagram" && firstBlock.data && typeof firstBlock.data.code === "string") {
-      return rawContent;
+    if (
+      firstBlock.type === 'sequence-diagram' &&
+      firstBlock.data &&
+      typeof firstBlock.data.code === 'string'
+    ) {
+      const cleaned = cleanSequenceDsl(firstBlock.data.code);
+      const diagramType = detectDiagramType(cleaned, firstBlock.data.diagramType);
+      const finalCode = diagramType === 'flow' ? sanitizeFlowchartDsl(cleaned) : cleaned;
+      return [
+        {
+          ...firstBlock,
+          type: 'sequence-diagram',
+          data: {
+            viewMode: 'split',
+            isEditorCollapsed: false,
+            editorWidth: 440,
+            ...firstBlock.data,
+            diagramType,
+            typeChosen: true,
+            code: finalCode,
+          },
+        },
+      ];
     }
     if (firstBlock.data) {
       return validateAndTransform(firstBlock.data);
     }
   }
 
-  let code = "";
+  let code = '';
+  let explicitType = null;
+  let extraData = {};
 
-  if (typeof rawContent === "string") {
+  if (typeof rawContent === 'string') {
     code = cleanSequenceDsl(rawContent);
-  } else if (rawContent && typeof rawContent === "object") {
-    if (typeof rawContent.code === "string") {
+  } else if (rawContent && typeof rawContent === 'object') {
+    explicitType = rawContent.diagramType || rawContent.data?.diagramType || null;
+    if (rawContent.nodePositions) extraData.nodePositions = rawContent.nodePositions;
+    if (rawContent.seqPositions) extraData.seqPositions = rawContent.seqPositions;
+
+    if (typeof rawContent.code === 'string') {
       code = cleanSequenceDsl(rawContent.code);
-    } else if (rawContent.data && typeof rawContent.data.code === "string") {
+    } else if (rawContent.data && typeof rawContent.data.code === 'string') {
       code = cleanSequenceDsl(rawContent.data.code);
-    } else if (typeof rawContent.content === "string") {
+      if (rawContent.data.nodePositions) extraData.nodePositions = rawContent.data.nodePositions;
+      if (rawContent.data.seqPositions) extraData.seqPositions = rawContent.data.seqPositions;
+    } else if (typeof rawContent.content === 'string') {
       code = cleanSequenceDsl(rawContent.content);
     } else {
       code = JSON.stringify(rawContent, null, 2);
     }
   }
 
+  const diagramType = detectDiagramType(code, explicitType);
+
   if (!code || !code.trim()) {
-    code = `title: Sequence Diagram\n\nactor User as User\nparticipant App as Application\n\nUser -> App: Request\nApp --> User: Response\n`;
+    code =
+      diagramType === 'flow'
+        ? `flowchart TD\n    Start(["Start"]) [bg: #f0fdf4, border: #22c55e, color: #166534]\n    Process["Process Step"] [bg: #eff6ff, border: #3b82f6, color: #1e40af]\n    End(["Done"]) [bg: #f0fdf4, border: #22c55e, color: #166534]\n\n    Start --> Process\n    Process --> End\n`
+        : `title: Sequence Diagram\n\nactor User as User\nparticipant App as Application\n\nUser -> App: Request\nApp --> User: Response\n`;
+  } else if (diagramType === 'flow') {
+    code = sanitizeFlowchartDsl(code);
   }
 
   return [
     {
-      type: "sequence-diagram",
+      type: 'sequence-diagram',
       data: {
+        diagramType,
+        typeChosen: true,
         code,
-        viewMode: "split",
+        viewMode: 'split',
         isEditorCollapsed: false,
-        editorWidth: 400
-      }
-    }
+        editorWidth: 440,
+        ...extraData,
+      },
+    },
   ];
 }
 
 module.exports = {
   cleanSequenceDsl,
+  sanitizeFlowchartDsl,
+  detectDiagramType,
   validateAndTransform,
 };

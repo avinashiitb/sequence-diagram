@@ -3,6 +3,10 @@
   "version": "1.2.0",
   "private": true,
   "homepage": "./",
+  "methods": {
+    "llmparser": "llmparser.js",
+    "validator": "validator.js"
+  },
   "dependencies": {
     "@joint/core": "^4.0.1",
     "@testing-library/dom": "^10.4.1",
@@ -16,17 +20,17 @@
     "react-scripts": "5.0.1",
     "web-vitals": "^2.1.4"
   },
+  "devDependencies": {
+    "@craco/craco": "^7.1.0"
+  },
   "scripts": {
     "start": "craco start",
     "build": "craco build",
-    "test": "craco test",
-    "eject": "react-scripts eject",
     "package": "mkdir -p release && zip -r release/sequence-diagram-$npm_package_version.zip manifest.json validator.js llmparser.js build/",
-    "release": "npm run build && npm run package"
-  },
-  "methods": {
-    "llmparser": "llmparser.js",
-    "validator": "validator.js"
+    "publish": "gh release create v$npm_package_version release/sequence-diagram-$npm_package_version.zip --title v$npm_package_version --notes 'Release v$npm_package_version'",
+    "release": "npm run build && npm run package",
+    "test": "craco test",
+    "eject": "react-scripts eject"
   },
   "eslintConfig": {
     "extends": [
@@ -45,8 +49,5 @@
       "last 1 firefox version",
       "last 1 safari version"
     ]
-  },
-  "devDependencies": {
-    "@craco/craco": "^7.1.0"
   }
 }

@@ -1,14 +1,15 @@
 {
   "id": "sequence-diagram",
-  "name": "Sequence Diagram",
+  "name": "Sequence & Flow Diagram",
   "version": "1.2.0",
-  "description": "A sequence diagram plugin using JointJS and CodeMirror",
+  "description": "Interactive Sequence Diagram and Flow Diagram (Mermaid Flowchart) editor with custom styling, live edge-to-flow creation, and draggable layout.",
   "fileType": "sequence-diagram",
   "route": "/sequence-diagram/:file_id",
   "entry": "/build/index.html",
   "icon": "build/Icons.svg",
   "iconDark": "build/Icons-light.svg",
   "preview": true,
+  "core-plugin": true,
   "color": "indigo",
   "validator": "validator.js",
   "llmparser": "llmparser.js",
@@ -17,35 +18,93 @@
     "validator": "validator.js"
   },
   "aiContext": {
-    "documentContext": "DevScribe Sequence Diagram Specification:\nYou are generating an interactive Sequence Diagram showing the step-by-step message exchange and lifecycle flow between components.\n\nOUTPUT FORMAT RULES:\n1. Output MUST be the raw Sequence Diagram DSL text.\n2. Do NOT wrap the code in markdown code fences (do NOT use ```sequence or ```).\n3. Do NOT include conversational preamble or explanation outside the diagram code.\n\nSYNTAX RULES:\n1. DEFINING COMPONENTS\nDeclare your participants at the top of the diagram:\nactor User as Customer\nparticipant Web as Web App\ndatabase DB as Database\nCustom Styling: Provide background, border, and text colors inside brackets:\nactor User [bg: #eff6ff, border: #3b82f6, color: #1e40af]\nparticipant App as Web App [bg: #fcf7f2, border: #f97316, color: #9a3412]\nparticipant API as Gateway Service [bg: #f0fdf4, border: #22c55e, color: #166534]\ndatabase DB as Primary Database [bg: #fdf2f8, border: #ec4899, color: #9d174d]\n\n2. DEFINING ARROWS\nSolid Arrow (Request / Synch):\nUser ->> Web: Place order\nor\nUser -> Web: Place order\nDashed Arrow (Response / Return):\nWeb -->> User: Show confirmation\nor\nWeb --> User: Show confirmation\nCustom Colors & Flow Animation:\nUser -> App: Enter credentials [moving: true]\nApp -> API: POST /auth/login (user, pass) [color: #4f46e5, moving: true]\n\n3. ACTIVATION RECORDS\nShow when a component is actively processing a request:\nactivate Web [bg: #eff6ff, border: #3b82f6]\ndeactivate Web\n\n4. CONDITIONAL BLOCKS\nWrap messages in alt/else segments to show logical choices:\nalt in stock\n  API -> DB: Query\nelse out of stock\n  API --> User: Error\nend\n\n5. NOTE BLOCKS\nAdd annotations over or relative to lifelines:\nnote over API: Process data\nnote left of Web: Validate [bg: #fef9c3]\n\nExample:\ntitle: Authentication & Query Flow\n\nactor User [bg: #eff6ff, border: #3b82f6, color: #1e40af]\nparticipant App as Web App [bg: #fcf7f2, border: #f97316, color: #9a3412]\nparticipant API as Gateway Service [bg: #f0fdf4, border: #22c55e, color: #166534]\ndatabase DB as Primary Database [bg: #fdf2f8, border: #ec4899, color: #9d174d]\n\nUser -> App: Enter username & password [moving: true]\nApp -> API: POST /auth/login (user, pass) [color: #4f46e5, moving: true]\nactivate API [bg: #22c55e, border: #166534]\n\nnote over API: Validate credentials\\nand hash passwords [bg: #fef9c3, border: #eab308, color: #713f12]\n\nAPI -> DB: Query user profile record [color: #22c55e, moving: true]\nactivate DB [bg: #ec4899, border: #9d174d]\nDB --> API: Return user profile data [color: #64748b, moving: true]\ndeactivate DB\n\nAPI -> API: Verify security hash [moving: true]\n\nalt Success\n  API --> App: 200 OK (JWT Access Token) [color: #22c55e, moving: true]\nelse Failure\n  API --> App: 401 Unauthorized [color: #ef4444, moving: true]\nend\n\ndeactivate API\nApp --> User: Render dashboard interface [color: #4f46e5, moving: true]",
+    "capabilities": {
+      "canEmbedArtifacts": false
+    },
+    "outputFormat": "mermaid",
+    "closingInstruction": "Output ONLY the raw diagram DSL code (Mermaid 'flowchart TD' / 'flowchart LR' for Flow Diagrams, or Sequence Diagram DSL for Sequence Diagrams) strictly without markdown code fences or extra explanation.",
+    "directives": [
+      "DIAGRAM MODE SELECTION: This plugin ('sequence-diagram') supports TWO distinct diagram modes—(A) Flow Diagram (Mermaid 'flowchart TD' or 'flowchart LR') for step-by-step workflows, business logic, decision trees, state/process flows, and LLD flowcharts; and (B) Sequence Diagram for chronological actor/service/database message lifelines. Choose the mode that matches the user's request or file title.",
+      "OUTPUT RAW CODE ONLY: Do NOT wrap the output in ```mermaid, ```flowchart, ```sequence, or ``` fences, and do NOT include conversational preamble or explanation.",
+      "FOR FLOW DIAGRAMS ('flowchart TD' or 'flowchart LR'): Declare every node first using clean alphanumeric IDs (letters, numbers, underscores; no spaces in IDs) and semantic shapes: Start/End terminal NodeId([\"Label\"]), Process step NodeId[\"Label\"], Decision diamond NodeId{\"Question?\"}, Database NodeId[(\"Database\")], Subprocess NodeId[[\"Subprocess\"]]. Always wrap labels in double quotes inside shape brackets if they contain parentheses, slashes, colons, or punctuation.",
+      "FLOW DIAGRAM COLOR STYLING: Add semantic inline bracket styles on node declarations: Start/Success [bg: #f0fdf4, border: #22c55e, color: #166534], Process Step [bg: #eff6ff, border: #3b82f6, color: #1e40af], Decision [bg: #fffbeb, border: #f59e0b, color: #92400e], Database [bg: #fdf2f8, border: #ec4899, color: #9d174d], Subprocess [bg: #faf5ff, border: #a855f7, color: #6b21a8], Error/Reject [bg: #fef2f2, border: #ef4444, color: #991b1b].",
+      "FLOW DIAGRAM CONNECTIONS & LINE COLORS: Connect nodes with --> (solid), -.-> (dotted/async), ==> (thick/primary), or --- (open link). Label conditional branches using pipes: CheckNode -->|Yes| SuccessNode and CheckNode -->|No| ErrorNode. Optionally color important edges with trailing bracket styles: CheckNode -->|No| ErrorNode [color: #dc2626, labelcolor: #991b1b].",
+      "FOR SEQUENCE DIAGRAMS: Declare participants at the top ('actor User as Customer', 'participant API as Gateway', 'database DB as Primary DB') with optional [bg: #..., border: #..., color: #...], followed by -> / --> / ->> / -->> messages (with optional [color: #..., moving: true]), activate/deactivate blocks, notes ('note over API: ...'), and alt/else/end conditional blocks."
+    ],
+    "documentContext": "DevScribe Sequence & Flow Diagram Specification (fileType: 'sequence-diagram'):\nYou generate either an interactive Flow Diagram (Mermaid Flowchart DSL) or an interactive Sequence Diagram depending on the requested diagram type.\n\nOUTPUT FORMAT RULES:\n1. Output MUST be raw diagram DSL text ONLY.\n2. Do NOT wrap output in markdown code fences (never use ```mermaid, ```flowchart, ```sequence, or ```).\n3. Do NOT include explanations or prose outside the diagram code.\n\n==================================================\nMODE 1: FLOW DIAGRAM / PROCESS FLOWCHART (Use when asked for a flow diagram, workflow, process flow, decision tree, algorithm flow, or LLD flowchart)\n==================================================\n1. HEADER:\nStart with layout direction:\nflowchart TD   (Top-to-Bottom — recommended for most workflows & decision trees)\nor\nflowchart LR   (Left-to-Right — recommended for horizontal pipelines)\n\n2. NODE SHAPES & INLINE COLOR STYLING:\nUse clean alphanumeric IDs (e.g. Start, ValidateInput, AuthCheck, UserDB) and wrap label text in double quotes when using punctuation or parentheses:\n- Start / End Terminal (Pill):  Start([\"Client Request\"]) [bg: #f0fdf4, border: #22c55e, color: #166534]\n- Process Step (Rectangle):     Validate[\"Validate Payload\"] [bg: #eff6ff, border: #3b82f6, color: #1e40af]\n- Decision / Condition:         IsValid{\"Payload Valid?\"} [bg: #fffbeb, border: #f59e0b, color: #92400e]\n- Database / Storage:           OrderDB[(\"Orders Database\")] [bg: #fdf2f8, border: #ec4899, color: #9d174d]\n- Subprocess / Service Call:    ChargeCard[[\"Payment Subprocess\"]] [bg: #faf5ff, border: #a855f7, color: #6b21a8]\n- Error / Rejected Terminal:    Reject400([\"400 Bad Request\"]) [bg: #fef2f2, border: #ef4444, color: #991b1b]\n\n3. CONNECTIONS, BRANCH LABELS & LINE COLORS:\n- Solid arrow:                  Start --> Validate\n- Labeled decision branch:      IsValid -->|Yes| ChargeCard\n- Colored error/success branch: IsValid -->|No| Reject400 [color: #dc2626, labelcolor: #991b1b]\n- Dotted arrow (async/optional):ChargeCard -.->|Async Event| AuditLog\n- Thick arrow (critical path):  ChargeCard ==> OrderDB\n- Open link (non-directional):  NodeA --- NodeB\n(Note: Do NOT put spaces inside |label| delimiters with pipe characters; keep branch labels concise, e.g. |Yes|, |No|, |Retry|, |200 OK|.)\n\nComplete Flow Diagram Example:\nflowchart TD\n    Start([\"Order Checkout Request\"]) [bg: #eff6ff, border: #3b82f6, color: #1e40af]\n    ValidateCart[\"Validate Cart & Pricing\"] [bg: #f8fafc, border: #64748b, color: #1e293b]\n    StockCheck{\"In Stock?\"} [bg: #fffbeb, border: #f59e0b, color: #92400e]\n    ChargePayment[[\"Process Payment Intent\"]] [bg: #faf5ff, border: #a855f7, color: #6b21a8]\n    PayCheck{\"Payment Succeeded?\"} [bg: #fffbeb, border: #f59e0b, color: #92400e]\n    SaveOrder[\"Create Order Record\"] [bg: #f0fdf4, border: #22c55e, color: #166534]\n    OrdersDB[(\"Primary Orders DB\")] [bg: #fdf2f8, border: #ec4899, color: #9d174d]\n    OutOfStock([\"409 Out of Stock\"]) [bg: #fef2f2, border: #ef4444, color: #991b1b]\n    PayFailed([\"402 Payment Declined\"]) [bg: #fff7ed, border: #f97316, color: #9a3412]\n    Success200([\"200 Order Confirmed\"]) [bg: #f0fdf4, border: #22c55e, color: #166534]\n\n    Start --> ValidateCart\n    ValidateCart --> StockCheck\n    StockCheck -->|Yes| ChargePayment [color: #16a34a, labelcolor: #166534]\n    StockCheck -->|No| OutOfStock [color: #dc2626, labelcolor: #991b1b]\n    ChargePayment --> PayCheck\n    PayCheck -->|Approved| SaveOrder [color: #16a34a, labelcolor: #166534]\n    PayCheck -->|Declined| PayFailed [color: #dc2626, labelcolor: #991b1b]\n    SaveOrder --> OrdersDB\n    OrdersDB --> Success200\n\n==================================================\nMODE 2: SEQUENCE DIAGRAM (Use when asked for a sequence diagram, interaction timeline, API call exchange, or lifelines)\n==================================================\n1. PARTICIPANTS:\nactor User as Customer [bg: #eff6ff, border: #3b82f6, color: #1e40af]\nparticipant App as Web App [bg: #fcf7f2, border: #f97316, color: #9a3412]\nparticipant API as Gateway Service [bg: #f0fdf4, border: #22c55e, color: #166534]\ndatabase DB as Primary Database [bg: #fdf2f8, border: #ec4899, color: #9d174d]\n\n2. MESSAGES, ACTIVATIONS, NOTES & CONDITIONALS:\n- Sync call:   User -> App: Submit credentials [color: #2f6bd6, moving: true]\n- Async reply: API --> App: 200 OK (JWT) [color: #16a34a, moving: true]\n- Activations: activate API [bg: #22c55e, border: #166534] ... deactivate API\n- Notes:       note over API: Validate credentials\\nand hash password [bg: #fef9c3, border: #eab308, color: #713f12]\n- Branches:    alt Success ... else Failure ... end\n\nComplete Sequence Diagram Example:\ntitle: Authentication & Query Flow\n\nactor User [bg: #eff6ff, border: #3b82f6, color: #1e40af]\nparticipant App as Web App [bg: #fcf7f2, border: #f97316, color: #9a3412]\nparticipant API as Gateway Service [bg: #f0fdf4, border: #22c55e, color: #166534]\ndatabase DB as Primary Database [bg: #fdf2f8, border: #ec4899, color: #9d174d]\n\nUser -> App: Enter username & password [moving: true]\nApp -> API: POST /auth/login (user, pass) [color: #2f6bd6, moving: true]\nactivate API [bg: #22c55e, border: #166534]\nnote over API: Validate credentials\\nand hash passwords [bg: #fef9c3, border: #eab308, color: #713f12]\nAPI -> DB: Query user profile record [color: #22c55e, moving: true]\nactivate DB [bg: #ec4899, border: #9d174d]\nDB --> API: Return user profile data [color: #64748b, moving: true]\ndeactivate DB\nalt Success\n  API --> App: 200 OK (JWT Access Token) [color: #22c55e, moving: true]\nelse Failure\n  API --> App: 401 Unauthorized [color: #ef4444, moving: true]\nend\ndeactivate API\nApp --> User: Render dashboard interface [color: #2f6bd6, moving: true]",
     "fileContext": {
       "fileType": "sequence-diagram",
-      "name": "Sequence Diagram",
-      "description": "- 'sequence-diagram' (Sequence Diagram): Interactive sequence and message-flow diagrams showing step-by-step communication between actors, services, gateways, and databases with synchronous/asynchronous calls, activation bars, and conditional alt/else blocks (aliases: sequence diagram, message flow, interaction diagram, lifelines).",
+      "name": "Sequence & Flow Diagram",
+      "description": "- 'sequence-diagram' (Sequence & Flow Diagram): Supports BOTH (1) Flow Diagrams / Process Flowcharts using Mermaid `flowchart TD` or `flowchart LR` — declare nodes as `Id([\"Start/End\"])`, `Id[\"Step\"]`, `Id{\"Decision?\"}`, `Id[(\"Database\")]`, `Id[[\"Subprocess\"]]` with optional `[bg: #eff6ff, border: #3b82f6, color: #1e40af]` and connect with `A -->|Yes| B [color: #16a34a]`, `A -.->|No| C [color: #dc2626]`, `A ==> D`; AND (2) Sequence Diagrams — declare `actor`, `participant`, `database` with `[bg: ..., border: ..., color: ...]`, calls `A -> B: msg [color: #2f6bd6, moving: true]`, `activate`/`deactivate`, `note over`, and `alt`/`else`/`end` (aliases: sequence diagram, flow diagram, process flow, workflow diagram, decision flow, decision tree, lld flowchart, message flow, lifelines).",
       "naturalLanguageHints": [
         "sequence diagram",
         "sequence",
+        "sequence-diagram",
         "message flow",
         "interaction diagram",
         "lifeline",
         "lifelines",
-        "call flow"
+        "call flow",
+        "flow diagram",
+        "flow-diagram",
+        "process flow",
+        "workflow diagram",
+        "decision flow",
+        "decision tree",
+        "step flow",
+        "lld flowchart",
+        "algorithm flow",
+        "business flow"
       ]
     },
-    "name": "Sequence Diagram",
-    "purpose": "Draw interactive sequence and message-flow diagrams between actors, services, gateways, and databases.",
+    "name": "Sequence & Flow Diagram",
+    "purpose": "Create interactive Flow Diagrams (step-by-step process workflows, decision trees, branching logic) and Sequence Diagrams (chronological message exchanges across actors, services, and databases).",
     "useWhen": [
-      "The user asks for a sequence diagram, interaction flow, or step-by-step message exchange between participants.",
+      "The user asks for a flow diagram, process flow, workflow, decision tree, step-by-step logic flowchart, or LLD flowchart.",
+      "The user asks for a sequence diagram, interaction timeline, API call flow, or message exchange between participants.",
       "The user specifies 'sequence-diagram' fileType."
     ],
     "naturalLanguageHints": [
       "sequence diagram",
       "sequence",
+      "sequence-diagram",
       "message flow",
       "interaction diagram",
       "lifeline",
       "lifelines",
-      "call flow"
+      "call flow",
+      "flow diagram",
+      "flow-diagram",
+      "process flow",
+      "workflow diagram",
+      "decision flow",
+      "decision tree",
+      "step flow",
+      "lld flowchart",
+      "algorithm flow",
+      "business flow"
+    ],
+    "roleInLargerTasks": {
+      "description": "Visualizes behavioral workflows, step-by-step execution logic, conditional branching decisions, and chronological request/response interactions.",
+      "canProvide": [
+        "Flow Diagrams ('flowchart TD' / 'flowchart LR') with process steps, decision diamonds, terminals, databases, subprocesses, and colored conditional branches",
+        "Sequence Diagrams with actor/service/database lifelines, synchronous/asynchronous calls, activation bars, notes, and alt/else blocks"
+      ]
+    },
+    "decisionGuidance": [
+      {
+        "requirement": "Step-by-step process workflows, decision trees, conditional branching (Yes/No), algorithm logic, or LLD flow diagrams",
+        "use": "Sequence & Flow Diagram ('sequence-diagram' with 'flowchart TD' or 'flowchart LR')"
+      },
+      {
+        "requirement": "Chronological request/response message exchanges, API call timelines, and lifelines between actors, services, and databases",
+        "use": "Sequence & Flow Diagram ('sequence-diagram' with Sequence DSL)"
+      }
+    ],
+    "rules": [
+      "Output raw DSL text only—never wrap in markdown code fences.",
+      "For Flow Diagrams, start with 'flowchart TD' or 'flowchart LR', use alphanumeric node IDs, apply semantic [bg: ..., border: ..., color: ...] styles, and label decision branches clearly (e.g. Check -->|Yes| Next).",
+      "For Sequence Diagrams, declare actors/participants/databases first, then chronological messages, activations, notes, and alt/else blocks."
     ]
   }
 }
