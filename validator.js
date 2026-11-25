@@ -26,6 +26,13 @@ function sanitizeFlowchartDsl(code) {
   ];
 
   return lines
+    .filter((rawLine) => {
+      const trimmed = rawLine.trim();
+      // Strip non-orthogonal curve / linkStyle interpolate directives so connectors are always orthogonal
+      if (/^linkStyle\s+\d+\s+interpolate\s+\w+/i.test(trimmed)) return false;
+      if (/^%%\{\s*init\s*:[\s\S]*?curve[\s\S]*?\}%%$/i.test(trimmed)) return false;
+      return true;
+    })
     .map((rawLine) => {
       const trimmed = rawLine.trim();
       if (!trimmed || trimmed.startsWith('%%') || trimmed.startsWith('//')) return rawLine;
@@ -36,12 +43,34 @@ function sanitizeFlowchartDsl(code) {
       }
 
       // Check standalone node declaration with optional trailing [bg: ..., border: ..., color: ...]
-      const styleSuffixMatch = rawLine.match(/(\s*\[(?:bg|fill|border|stroke|color)\s*:[^\]]*\]\s*)$/i);
+      const styleSuffixMatch = rawLine.match(/(\s*\[(?:bg|fill|border|stroke|color|linecolor|labelcolor|textcolor)\s*:[^\]]*\]\s*)$/i);
       const styleSuffix = styleSuffixMatch ? styleSuffixMatch[1] : '';
       const corePart = styleSuffix ? rawLine.slice(0, rawLine.length - styleSuffix.length) : rawLine;
 
-      // Skip edge lines
-      if (/-->|-\.->|==>|---/.test(corePart)) return rawLine;
+      // Quote unquoted special-char labels on inline edge endpoints too (e.g. A[Call login()] --> B[Done])
+      if (/-->|-\.->|==>|---/.test(corePart)) {
+        const sanitizedCore = corePart.replace(
+          /\b([a-zA-Z0-9_-]+)(\(\[[^\]]*?\]\)|\{\{[^}]*?\}\}|\[\[[^\]]*?\]\]|\[\([^)]*?\)\]|\(\([^)]*?\)\)|\[[^\]"]*?\]|\([^)"]*?\)|\{[^}"]*?\})/g,
+          (full, id, body) => {
+            for (const [open, close] of shapes) {
+              if (body.startsWith(open) && body.endsWith(close)) {
+                const inner = body.slice(open.length, body.length - close.length).trim();
+                if (
+                  inner &&
+                  !inner.startsWith('"') &&
+                  !inner.endsWith('"') &&
+                  /[()[\]{}:;/]/.test(inner)
+                ) {
+                  return `${id}${open}"${inner.replace(/"/g, "'")}"${close}`;
+                }
+                break;
+              }
+            }
+            return full;
+          }
+        );
+        return `${sanitizedCore}${styleSuffix}`;
+      }
 
       const idMatch = corePart.match(/^(\s*[a-zA-Z0-9_-]+)(.+)$/);
       if (!idMatch) return rawLine;

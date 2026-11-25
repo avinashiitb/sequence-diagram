@@ -14,12 +14,10 @@ export const FLOW_ADD_ITEMS = FLOW_SHAPES.slice(0, 5);
 
 export const FLOW_ARROWS = [
   { key: '-->', op: '-->', label: 'Solid arrow', desc: 'Direct flow' },
-  { key: '-.-> ', keyClean: '-.->', op: '-.->', label: 'Dotted arrow', desc: 'Optional or async flow' }.keyClean
-    ? { key: '-.->', op: '-.->', label: 'Dotted arrow', desc: 'Optional or async flow' }
-    : null,
+  { key: '-.->', op: '-.->', label: 'Dotted arrow', desc: 'Optional or async flow' },
   { key: '==>', op: '==>', label: 'Thick arrow', desc: 'Primary / heavy flow' },
   { key: '---', op: '---', label: 'Open link', desc: 'Non-directional link' },
-].filter(Boolean);
+];
 
 export const FLOW_LINE_COLORS = [
   { name: 'Default', color: '' },
@@ -177,8 +175,50 @@ export function formatNodeDefinition(id, label, shape = 'rect', styles = null) {
   return `${id}${s.open}${inner}${s.close}${styleStr}`;
 }
 
+function parseNodeEndpointToken(tokenStr) {
+  const cleaned = String(tokenStr || '').trim().replace(/:::[A-Za-z0-9_-]+$/, '').trim();
+  const m = cleaned.match(
+    /^([a-zA-Z0-9_-]+)(?:(\(\[[\s\S]*?\]\)|\{\{[\s\S]*?\}\}|\[\[[\s\S]*?\]\]|\[\([\s\S]*?\)\]|\(\([\s\S]*?\)\)|\[[\s\S]*?\]|\([\s\S]*?\)|\{[\s\S]*?\}))?$/
+  );
+  if (!m) return null;
+  const id = m[1].trim();
+  const shapeBody = m[2] ? m[2].trim() : null;
+  if (!shapeBody) {
+    return { id, hasExplicitShape: false };
+  }
+  const { shape, label } = getShapeInfo(shapeBody);
+  return { id, label: label || id, shape, hasExplicitShape: true };
+}
+
+function normalizeArrowOperator(arrowRaw, pipeLabel = '') {
+  const raw = String(arrowRaw || '').trim();
+  let arrowType = '-->';
+  let label = pipeLabel ? pipeLabel.trim() : '';
+
+  if (raw.includes('-.->') || raw.startsWith('-.') || raw.includes('.->')) {
+    arrowType = '-.->';
+    const innerLabel = raw.replace(/^-\.\s*/, '').replace(/\s*\.->$/, '').trim();
+    if (innerLabel && !label) label = innerLabel;
+  } else if (raw.includes('==>') || raw.startsWith('==')) {
+    arrowType = '==>';
+    const innerLabel = raw.replace(/^==\s*/, '').replace(/\s*==>$/, '').trim();
+    if (innerLabel && !label) label = innerLabel;
+  } else if (raw.includes('-->') || raw.startsWith('--')) {
+    if (raw === '---') {
+      arrowType = '---';
+    } else {
+      arrowType = '-->';
+      const innerLabel = raw.replace(/^--\s*/, '').replace(/\s*-->$/, '').trim();
+      if (innerLabel && !label) label = innerLabel;
+    }
+  }
+
+  return { arrowType, label };
+}
+
 /**
  * Parses Flowchart DSL into structured nodes, edges, and line ranges for editor highlighting.
+ * Supports both standalone declarations and AI-generated inline declarations / chained edges.
  */
 export function parseFlowchartDSL(code) {
   const lines = (code || '').split('\n');
@@ -187,69 +227,118 @@ export function parseFlowchartDSL(code) {
   const nodeMap = new Map();
   let direction = 'TD';
 
-  const edgeRegex =
-    /^([a-zA-Z0-9_-]+)\s*(-->|-.->|==>|---|--\s*.*?\s*-->|-\.\s*.*?\s*\.->|==\s*.*?\s*==>)\s*(?:\|([^|]*)\|)?\s*([a-zA-Z0-9_-]+)(?:\s*\[(.*?)\])?$/;
+  const nodeTokenPart =
+    `[a-zA-Z0-9_-]+(?:\\(\\[.*?\\]\\)|\\{\\{.*?\\}\\}|\\[\\[.*?\\]\\]|\\[\\(.*?\\)\\]|\\(\\(.*?\\)\\)|\\[.*?\\]|\\(.*?\\)|\\{.*?\\})?(?:::[a-zA-Z0-9_-]+)?`;
+  const arrowOpRegex =
+    /(-->|-\.->|==>|---|--\s+[^-\n]+?\s*-->|-\.\s*[^.\n]+?\s*\.->|==\s*[^=\n]+?\s*==>)\s*(?:\|([^|]*)\|)?/g;
   const nodeRegex =
-    /^([a-zA-Z0-9_-]+)(\(\[.*?\]\)|\{\{.*?\}\}|\[\[.*?\]\]|\[\(.*?\)\]|\(\(.*?\)\)|\[.*?\]|\(.*?\)|\{.*?\})(?:\s*\[(.*?)\])?$/;
+    /^([a-zA-Z0-9_-]+)(\(\[.*?\]\)|\{\{.*?\}\}|\[\[.*?\]\]|\[\(.*?\)\]|\(\(.*?\)\)|\[.*?\]|\(.*?\)|\{.*?\})(?::::[a-zA-Z0-9_-]+)?(?:\s*\[((?:bg|fill|border|stroke|color)\s*:.*?)\])?$/i;
+  const trailingStyleRegex =
+    /\s*\[((?:bg|fill|border|stroke|color|linecolor|labelcolor|textcolor)\s*:[^\]]*)\]\s*$/i;
+
+  const registerEndpoint = (ep, lineIndex, styles = null) => {
+    if (!ep || !ep.id) return;
+    const existing = nodeMap.get(ep.id);
+    if (ep.hasExplicitShape) {
+      nodeMap.set(ep.id, {
+        id: ep.id,
+        label: ep.label || existing?.label || ep.id,
+        shape: ep.shape || existing?.shape || 'rect',
+        styles: styles && Object.keys(styles).length ? styles : existing?.styles || {},
+        lineIndex: existing ? existing.lineIndex : lineIndex,
+      });
+    } else if (!existing) {
+      nodeMap.set(ep.id, {
+        id: ep.id,
+        label: ep.id,
+        shape: 'rect',
+        styles: {},
+        lineIndex,
+      });
+    }
+  };
 
   lines.forEach((rawLine, lineIndex) => {
     const line = rawLine.trim();
     if (!line || line.startsWith('//') || line.startsWith('%%')) return;
     const headerMatch = line.match(/^(?:flowchart|graph)\s+([A-Z]{2})/i);
     if (headerMatch) {
-      direction = headerMatch[1].toUpperCase();
+      const rawDir = headerMatch[1].toUpperCase();
+      direction = rawDir === 'TB' ? 'TD' : rawDir;
       return;
     }
     if (line.startsWith('subgraph') || line === 'end') return;
-    if (line.startsWith('classDef') || line.startsWith('style ')) return;
+    if (line.startsWith('classDef') || line.startsWith('class ') || line.startsWith('style ') || line.startsWith('linkStyle ')) return;
 
-    // 1. Try matching Edge
-    const edgeMatch = line.match(edgeRegex);
-    if (edgeMatch) {
-      const from = edgeMatch[1].trim();
-      const arrowRaw = edgeMatch[2].trim();
-      let label = edgeMatch[3] ? edgeMatch[3].trim() : '';
-      const to = edgeMatch[4].trim();
-      const styleStr = edgeMatch[5];
-      const styles = parseBracketStyles(styleStr);
-
-      let arrowType = '-->';
-      if (arrowRaw.includes('-.->') || arrowRaw.startsWith('-.') || arrowRaw.includes('.->')) {
-        arrowType = '-.->';
-        const innerLabel = arrowRaw.replace(/^-\.\s*/, '').replace(/\s*\.->$/, '');
-        if (innerLabel && !label) label = innerLabel;
-      } else if (arrowRaw.includes('==>') || arrowRaw.startsWith('==')) {
-        arrowType = '==>';
-        const innerLabel = arrowRaw.replace(/^==\s*/, '').replace(/\s*==>$/, '');
-        if (innerLabel && !label) label = innerLabel;
-      } else if (arrowRaw.includes('-->') || arrowRaw.startsWith('--')) {
-        arrowType = '-->';
-        const innerLabel = arrowRaw.replace(/^--\s*/, '').replace(/\s*-->$/, '');
-        if (innerLabel && !label) label = innerLabel;
-      } else if (arrowRaw === '---') {
-        arrowType = '---';
-      }
-
-      edges.push({
-        from,
-        to,
-        label,
-        arrowType,
-        styles,
-        lineIndex,
-        raw: rawLine,
-      });
-
-      if (!nodeMap.has(from)) {
-        nodeMap.set(from, { id: from, label: from, shape: 'rect', styles: {}, lineIndex });
-      }
-      if (!nodeMap.has(to)) {
-        nodeMap.set(to, { id: to, label: to, shape: 'rect', styles: {}, lineIndex });
-      }
-      return;
+    // Strip optional trailing custom style bracket `[color: #..., ...]` or `[bg: #..., ...]`
+    let coreLine = line;
+    let trailingStyles = {};
+    const styleMatch = coreLine.match(trailingStyleRegex);
+    if (styleMatch) {
+      trailingStyles = parseBracketStyles(styleMatch[1]);
+      coreLine = coreLine.slice(0, styleMatch.index).trim();
     }
 
-    // 2. Try matching explicit Node Declaration
+    // 1. Check if line contains one or more arrow operators (supports single & chained edges + inline shapes)
+    arrowOpRegex.lastIndex = 0;
+    const arrowMatches = [];
+    let am;
+    while ((am = arrowOpRegex.exec(coreLine)) !== null) {
+      arrowMatches.push({
+        index: am.index,
+        length: am[0].length,
+        arrowRaw: am[1],
+        pipeLabel: am[2] || '',
+      });
+    }
+
+    if (arrowMatches.length > 0) {
+      const segments = [];
+      let cursor = 0;
+      arrowMatches.forEach((m) => {
+        segments.push(coreLine.slice(cursor, m.index).trim());
+        cursor = m.index + m.length;
+      });
+      segments.push(coreLine.slice(cursor).trim());
+
+      const parsedEndpoints = segments.map((seg) =>
+        seg
+          .split('&')
+          .map((part) => parseNodeEndpointToken(part))
+          .filter(Boolean)
+      );
+
+      let addedAnyEdge = false;
+      for (let i = 0; i < arrowMatches.length; i += 1) {
+        const sources = parsedEndpoints[i] || [];
+        const targets = parsedEndpoints[i + 1] || [];
+        const { arrowType, label } = normalizeArrowOperator(
+          arrowMatches[i].arrowRaw,
+          arrowMatches[i].pipeLabel
+        );
+        for (const src of sources) {
+          registerEndpoint(src, lineIndex);
+          for (const tgt of targets) {
+            registerEndpoint(tgt, lineIndex);
+            edges.push({
+              from: src.id,
+              to: tgt.id,
+              label,
+              arrowType,
+              routing: 'stepAfter',
+              styles: { ...trailingStyles },
+              lineIndex,
+              raw: rawLine,
+            });
+            addedAnyEdge = true;
+          }
+        }
+      }
+
+      if (addedAnyEdge) return;
+    }
+
+    // 2. Standalone explicit Node Declaration
     const nodeMatch = line.match(nodeRegex);
     if (nodeMatch) {
       const id = nodeMatch[1].trim();
@@ -266,21 +355,15 @@ export function parseFlowchartDSL(code) {
         lineIndex,
         raw: rawLine,
       });
+    } else if (new RegExp(`^${nodeTokenPart}$`).test(coreLine)) {
+      const ep = parseNodeEndpointToken(coreLine);
+      if (ep && ep.hasExplicitShape) {
+        registerEndpoint(ep, lineIndex, trailingStyles);
+      }
     }
   });
 
   nodeMap.forEach((n) => nodes.push(n));
-
-  lines.forEach((rawLine) => {
-    const linkStyleMatch = rawLine.trim().match(/^linkStyle\s+(\d+)\s+interpolate\s+(\w+)/i);
-    if (linkStyleMatch) {
-      const edgeIdx = parseInt(linkStyleMatch[1], 10);
-      const curve = linkStyleMatch[2];
-      if (edges[edgeIdx]) {
-        edges[edgeIdx].routing = curve;
-      }
-    }
-  });
 
   return { nodes, edges, direction };
 }
@@ -312,7 +395,7 @@ export function addNodeToCode(
     const t = lines[i].trim();
     if (headerIndex === -1 && /^(flowchart|graph)\s+[A-Z]{2}/i.test(t)) {
       headerIndex = i;
-    } else if (nodeRegex.test(t)) {
+    } else if (!/-->|-\.->|==>|---/.test(t) && nodeRegex.test(t)) {
       lastNodeDeclIdx = i;
     }
   }
@@ -368,16 +451,6 @@ export function insertNodeOnEdgeInCode(code, edgeIndex, { id, label, shape = 're
     `    ${id} ${arrow} ${targetEdge.to}${edgeStyleStr}`
   );
 
-  for (let i = 0; i < lines.length; i += 1) {
-    const m = lines[i].trim().match(/^linkStyle\s+(\d+)\s+interpolate\s+(\w+)/i);
-    if (m) {
-      const idx = parseInt(m[1], 10);
-      if (idx > edgeIndex) {
-        lines[i] = `    linkStyle ${idx + 1} interpolate ${m[2]}`;
-      }
-    }
-  }
-
   const headerIndex = lines.findIndex((l) => /^(flowchart|graph)\s+[A-Z]{2}/i.test(l.trim()));
   const nodeDecl = `    ${formatNodeDefinition(id, label, shape, styles)}`;
   if (headerIndex !== -1) {
@@ -405,12 +478,14 @@ export function updateNodeInCode(code, oldId, { id: newId, label, shape, styles 
   );
 
   const newLines = lines.map((line) => {
-    const match = line.match(nodeDeclRegex);
-    if (match) {
-      updatedDecl = true;
-      const indent = match[1] || '    ';
-      const formatted = formatNodeDefinition(targetId, targetLabel, targetShape, styles);
-      return `${indent}${formatted}`;
+    if (!/-->|-\.->|==>|---/.test(line)) {
+      const match = line.match(nodeDeclRegex);
+      if (match) {
+        updatedDecl = true;
+        const indent = match[1] || '    ';
+        const formatted = formatNodeDefinition(targetId, targetLabel, targetShape, styles);
+        return `${indent}${formatted}`;
+      }
     }
 
     if (newId && newId !== oldId) {
@@ -446,7 +521,7 @@ export function deleteNodeFromCode(code, id) {
     if (!trimmed) return true;
     if (new RegExp(`^${escaped}(\\[|\\{|\\(|\\(\\[|\\[\\[|\\[\\()`).test(trimmed)) return false;
     if (new RegExp(`^${escaped}\\s*(-->|-.->|==>|---|--)`).test(trimmed)) return false;
-    if (new RegExp(`(-->|-.->|==>|---|\\|.*?\\|)\\s*${escaped}(\\s|\\[|$)`).test(trimmed)) return false;
+    if (new RegExp(`(-->|-.->|==>|---|\\|.*?\\|)\\s*${escaped}(\\s|\\[|\\(|\\{|$)`).test(trimmed)) return false;
     return true;
   });
 
@@ -470,9 +545,10 @@ export function addEdgeToCode(code, { from, to, label = '', arrowType = '-->', s
 }
 
 /**
- * Updates an edge at a specific index (supports changing endpoints, label, arrow, routing, and line/label colors).
+ * Updates an edge at a specific index (supports changing endpoints, label, arrow, and line/label colors).
+ * Flow connectors are always routed orthogonally.
  */
-export function updateEdgeInCode(code, edgeIndex, { from, to, label, arrowType, routing, styles }) {
+export function updateEdgeInCode(code, edgeIndex, { from, to, label, arrowType, styles }) {
   const parsed = parseFlowchartDSL(code);
   const target = parsed.edges[edgeIndex];
   if (!target || target.lineIndex === -1) return code;
@@ -495,22 +571,10 @@ export function updateEdgeInCode(code, edgeIndex, { from, to, label, arrowType, 
   const updatedLine = `    ${nextFrom} ${newArrow}${labelPart} ${nextTo}${styleStr}`;
   lines[target.lineIndex] = updatedLine;
 
-  if (routing) {
-    const linkStyleRegex = new RegExp(`^\\s*linkStyle\\s+${edgeIndex}\\s+interpolate\\s+\\w+`, 'i');
-    const existingIdx = lines.findIndex((l) => linkStyleRegex.test(l.trim()));
-    if (routing === 'stepAfter') {
-      if (existingIdx !== -1) lines.splice(existingIdx, 1);
-    } else {
-      const linkStyleLine = `    linkStyle ${edgeIndex} interpolate ${routing}`;
-      if (existingIdx !== -1) {
-        lines[existingIdx] = linkStyleLine;
-      } else {
-        lines.push(linkStyleLine);
-      }
-    }
-  }
-
-  return lines.join('\n');
+  // Strip any legacy non-orthogonal linkStyle interpolate lines
+  return lines
+    .filter((l) => !/^\s*linkStyle\s+\d+\s+interpolate\s+\w+/i.test(l.trim()))
+    .join('\n');
 }
 
 /**
@@ -524,21 +588,9 @@ export function deleteEdgeFromCode(code, edgeIndex) {
   const lines = code.split('\n');
   lines.splice(target.lineIndex, 1);
 
-  const updatedLines = [];
-  lines.forEach((line) => {
-    const match = line.trim().match(/^linkStyle\s+(\d+)\s+interpolate\s+(\w+)/i);
-    if (match) {
-      const idx = parseInt(match[1], 10);
-      if (idx === edgeIndex) return;
-      if (idx > edgeIndex) {
-        updatedLines.push(`    linkStyle ${idx - 1} interpolate ${match[2]}`);
-        return;
-      }
-    }
-    updatedLines.push(line);
-  });
-
-  return updatedLines.join('\n');
+  return lines
+    .filter((l) => !/^\s*linkStyle\s+\d+\s+interpolate\s+\w+/i.test(l.trim()))
+    .join('\n');
 }
 
 /**

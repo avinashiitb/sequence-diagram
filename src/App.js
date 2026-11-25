@@ -4,6 +4,7 @@ import {
   renderSequenceDiagram,
   applyFlowPositionsToDOM,
   applySequencePositionsToDOM,
+  roundedOrthogonalPath,
 } from './renderer';
 import {
   parseSequenceDSL,
@@ -1402,10 +1403,33 @@ function App() {
         if (drag.mode === 'flow-node' || drag.mode === 'flow-edge') {
           const targetNodeEl = hitEl?.closest?.('[data-component-type="flow-node"]');
           const candidateId = targetNodeEl?.getAttribute('data-component-id');
+          let snapX = null;
+          let snapY = null;
+          let snapSide = null;
           if (candidateId && candidateId !== drag.sourceId) {
             targetId = candidateId;
             targetNodeEl.classList.add('flow-connect-target');
+            // Snap preview connector to the middle of the facing edge of the target node
+            const handles = Array.from(targetNodeEl.querySelectorAll('[data-flow-handle]'));
+            let bestDist = Infinity;
+            handles.forEach((hEl) => {
+              const dot = hEl.querySelector('.flow-node-handle-dot') || hEl;
+              const r = dot.getBoundingClientRect();
+              const hx = r.left + r.width / 2 - wrapRect.left;
+              const hy = r.top + r.height / 2 - wrapRect.top;
+              const d = Math.hypot(hx - drag.startX, hy - drag.startY);
+              if (d < bestDist) {
+                bestDist = d;
+                snapX = hx;
+                snapY = hy;
+                snapSide = hEl.getAttribute('data-flow-handle');
+              }
+            });
           }
+          setConnectDrag((prev) =>
+            prev ? { ...prev, curX, curY, targetId, snapX, snapY, snapSide } : null
+          );
+          return;
         } else if (drag.mode === 'seq-participant') {
           const targetPartEl = hitEl?.closest?.('[data-component-type="participant"]');
           const candidateAlias = targetPartEl?.getAttribute('data-component-alias');
@@ -1870,12 +1894,17 @@ Rules:
   - Database:             DB1[("Database")] [bg: #fdf2f8, border: #ec4899, color: #9d174d]
   - Subprocess:           Sub1[["Subprocess"]] [bg: #faf5ff, border: #a855f7, color: #6b21a8]
   - Error / Reject:       Err1(["400 Error"]) [bg: #fef2f2, border: #ef4444, color: #991b1b]
-- Connections, branch labels, and optional line/label colors:
+- Connections, branch labels, and optional line/label colors (all connectors render orthogonally anchored to the middle of node edges; never output linkStyle interpolate):
   - Solid arrow:          Start --> Step1
   - Branch with label:    Check1 -->|Yes| Sub1 [color: #16a34a, labelcolor: #166534]
   - Error branch:         Check1 -->|No| Err1 [color: #dc2626, labelcolor: #991b1b]
   - Dotted / async arrow: Sub1 -.->|Event| DB1
   - Thick arrow:          Sub1 ==> DB1
+- Strict syntax safety (prevent Mermaid parse errors):
+  - Put strictly ONE node declaration or ONE "A --> B" connection per line (never put two edges on one line and never chain "A --> B --> C").
+  - Always wrap node labels in double quotes inside shape brackets (e.g. Step1["Send to user (default)"]).
+  - NEVER use unquoted parentheses (), brackets [], braces {}, or pipes inside |...| edge labels (e.g. write Check1 -->|Send to user - default| Step1 or Check1 -->|"Send to user (default)"| Step1, NEVER Check1 -->|Send to user (default)| Step1).
+  - Never use reserved Mermaid keywords ("end", "default", "subgraph", "class", "style") as a Node ID (use EndNode or DefaultStep instead).
 Only output raw Mermaid code, without markdown code fences or explanations.`;
     }
 
@@ -2107,51 +2136,100 @@ Only output raw Sequence DSL code, without markdown code fences or explanations.
             />
           </div>
 
-          {/* Live connection preview line matching UML DiagramEditorPage connectionLineStyle */}
-          {connectDrag && (
-            <svg
-              style={{
-                position: 'absolute',
-                inset: 0,
-                width: '100%',
-                height: '100%',
-                pointerEvents: 'none',
-                zIndex: 35,
-              }}
-            >
-              <defs>
-                <marker
-                  id="sd-live-arrow"
-                  viewBox="0 0 12 12"
-                  refX="10"
-                  refY="6"
-                  markerWidth="10"
-                  markerHeight="10"
-                  orient="auto"
+          {/* Live connection preview line (always orthogonal in Flow Diagram mode) */}
+          {connectDrag &&
+            (() => {
+              const endX = connectDrag.snapX ?? connectDrag.curX;
+              const endY = connectDrag.snapY ?? connectDrag.curY;
+              const isFlowDrag =
+                connectDrag.mode === 'flow-node' || connectDrag.mode === 'flow-edge';
+              let previewPathD = '';
+              if (isFlowDrag) {
+                const sSide = connectDrag.side || 'bottom';
+                const sx = connectDrag.startX;
+                const sy = connectDrag.startY;
+                let pts;
+                if (sSide === 'left' || sSide === 'right') {
+                  if (connectDrag.snapSide === 'top' || connectDrag.snapSide === 'bottom') {
+                    pts = [{ x: sx, y: sy }, { x: endX, y: sy }, { x: endX, y: endY }];
+                  } else {
+                    const mx = (sx + endX) / 2;
+                    pts = [
+                      { x: sx, y: sy },
+                      { x: mx, y: sy },
+                      { x: mx, y: endY },
+                      { x: endX, y: endY },
+                    ];
+                  }
+                } else if (connectDrag.snapSide === 'left' || connectDrag.snapSide === 'right') {
+                  pts = [{ x: sx, y: sy }, { x: sx, y: endY }, { x: endX, y: endY }];
+                } else {
+                  const my = (sy + endY) / 2;
+                  pts = [
+                    { x: sx, y: sy },
+                    { x: sx, y: my },
+                    { x: endX, y: my },
+                    { x: endX, y: endY },
+                  ];
+                }
+                previewPathD = roundedOrthogonalPath(pts, 6);
+              }
+              return (
+                <svg
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    width: '100%',
+                    height: '100%',
+                    pointerEvents: 'none',
+                    zIndex: 35,
+                  }}
                 >
-                  <path d="M 1 1.5 L 10.5 6 L 1 10.5 z" fill={P.accent} />
-                </marker>
-              </defs>
-              <circle
-                cx={connectDrag.startX}
-                cy={connectDrag.startY}
-                r={5.25}
-                fill={theme === 'dark' ? '#1c1c1f' : '#ffffff'}
-                stroke={P.accent}
-                strokeWidth={1.5}
-              />
-              <line
-                x1={connectDrag.startX}
-                y1={connectDrag.startY}
-                x2={connectDrag.curX}
-                y2={connectDrag.curY}
-                stroke={P.accent}
-                strokeWidth={1.5}
-                strokeDasharray="5 4"
-                markerEnd="url(#sd-live-arrow)"
-              />
-            </svg>
-          )}
+                  <defs>
+                    <marker
+                      id="sd-live-arrow"
+                      viewBox="0 0 12 12"
+                      refX="10"
+                      refY="6"
+                      markerWidth="10"
+                      markerHeight="10"
+                      orient="auto"
+                    >
+                      <path d="M 1 1.5 L 10.5 6 L 1 10.5 z" fill={P.accent} />
+                    </marker>
+                  </defs>
+                  <circle
+                    cx={connectDrag.startX}
+                    cy={connectDrag.startY}
+                    r={5.25}
+                    fill={theme === 'dark' ? '#1c1c1f' : '#ffffff'}
+                    stroke={P.accent}
+                    strokeWidth={1.5}
+                  />
+                  {isFlowDrag ? (
+                    <path
+                      d={previewPathD}
+                      fill="none"
+                      stroke={P.accent}
+                      strokeWidth={1.5}
+                      strokeDasharray="5 4"
+                      markerEnd="url(#sd-live-arrow)"
+                    />
+                  ) : (
+                    <line
+                      x1={connectDrag.startX}
+                      y1={connectDrag.startY}
+                      x2={endX}
+                      y2={endY}
+                      stroke={P.accent}
+                      strokeWidth={1.5}
+                      strokeDasharray="5 4"
+                      markerEnd="url(#sd-live-arrow)"
+                    />
+                  )}
+                </svg>
+              );
+            })()}
 
           {/* Quick-Add Connected Flow Popover */}
           {quickAddMenu && diagramType === 'flow' && (

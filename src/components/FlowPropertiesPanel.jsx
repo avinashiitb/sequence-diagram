@@ -530,7 +530,6 @@ export function FlowPropertiesPanel({
   /* ── FLOW EDGE PANEL ── */
   if (type === 'flow-edge') {
     const edgeArrow = data.arrowType || '-->';
-    const edgeRouting = data.routing || 'stepAfter';
     const currentLineColor = data.styles?.color || data.styles?.stroke || '';
     const currentLabelColor = data.styles?.labelcolor || currentLineColor || '';
 
@@ -786,49 +785,6 @@ export function FlowPropertiesPanel({
                     >
                       {arr.label}
                     </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            <Label P={P}>Routing</Label>
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-                gap: 2,
-                padding: 3,
-                background: P.seg,
-                borderRadius: 8,
-              }}
-            >
-              {[
-                ['stepAfter', 'Orthogonal'],
-                ['basis', 'Curved'],
-                ['linear', 'Straight'],
-              ].map(([k, l]) => {
-                const on = edgeRouting === k;
-                return (
-                  <button
-                    key={k}
-                    type="button"
-                    onClick={() => onUpdateEdge(data.index, { routing: k })}
-                    style={{
-                      height: 26,
-                      border: 0,
-                      borderRadius: 6,
-                      fontSize: 11.5,
-                      fontWeight: 500,
-                      cursor: 'pointer',
-                      fontFamily: FONT,
-                      background: on ? P.surface : 'transparent',
-                      color: on ? P.ink : P.muted,
-                      boxShadow: on ? P.segOnShadow : 'none',
-                    }}
-                  >
-                    {l}
                   </button>
                 );
               })}
