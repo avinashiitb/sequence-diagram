@@ -5,6 +5,9 @@ import {
   applyFlowPositionsToDOM,
   applySequencePositionsToDOM,
   roundedOrthogonalPath,
+  applyOrthogonalSegmentDrag,
+  findNearestOrthogonalSegment,
+  getFlowEdgePositionKey,
 } from './renderer';
 import {
   parseSequenceDSL,
@@ -198,6 +201,7 @@ function App() {
   const [typeChosen, setTypeChosen] = useState(false);
   const [code, setCode] = useState(INITIAL_SEQUENCE_CODE);
   const [nodePositions, setNodePositions] = useState({});
+  const [edgePositions, setEdgePositions] = useState({});
   const [seqPositions, setSeqPositions] = useState({});
   const [isReady, setIsReady] = useState(false);
   const [fileName, setFileName] = useState('Untitled diagram');
@@ -223,6 +227,7 @@ function App() {
   const [connectDrag, setConnectDrag] = useState(null);
   const [isPanningUI, setIsPanningUI] = useState(false);
   const [isDraggingNodeUI, setIsDraggingNodeUI] = useState(false);
+  const [draggingEdgeOrientUI, setDraggingEdgeOrientUI] = useState(null);
   const [quickAddMenu, setQuickAddMenu] = useState(null);
 
   // Refs
@@ -235,6 +240,7 @@ function App() {
   const codeRef = useRef(code);
   const diagramTypeRef = useRef(diagramType);
   const nodePositionsRef = useRef(nodePositions);
+  const edgePositionsRef = useRef(edgePositions);
   const seqPositionsRef = useRef(seqPositions);
   const connectArrowsRef = useRef(connectArrows);
   const connectDragRef = useRef(null);
@@ -251,38 +257,50 @@ function App() {
   codeRef.current = code;
   diagramTypeRef.current = diagramType;
   nodePositionsRef.current = nodePositions;
+  edgePositionsRef.current = edgePositions;
   seqPositionsRef.current = seqPositions;
   connectArrowsRef.current = connectArrows;
   connectDragRef.current = connectDrag;
 
-  // ── Undo / Redo History (tracks code + custom element positions) ───────────
+  // ── Undo / Redo History (tracks code + custom element & edge positions) ────
   const historyRef = useRef([
-    { code: INITIAL_SEQUENCE_CODE, diagramType: 'sequence', nodePositions: {}, seqPositions: {} },
+    {
+      code: INITIAL_SEQUENCE_CODE,
+      diagramType: 'sequence',
+      nodePositions: {},
+      edgePositions: {},
+      seqPositions: {},
+    },
   ]);
   const historyIdxRef = useRef(0);
   const [historyIdx, setHistoryIdx] = useState(0);
   const historyTimerRef = useRef(null);
 
-  const resetHistory = useCallback((initialCode, initialType, initNodePos = {}, initSeqPos = {}) => {
-    clearTimeout(historyTimerRef.current);
-    historyRef.current = [
-      {
-        code: initialCode,
-        diagramType: initialType,
-        nodePositions: initNodePos || {},
-        seqPositions: initSeqPos || {},
-      },
-    ];
-    historyIdxRef.current = 0;
-    setHistoryIdx(0);
-  }, []);
+  const resetHistory = useCallback(
+    (initialCode, initialType, initNodePos = {}, initSeqPos = {}, initEdgePos = {}) => {
+      clearTimeout(historyTimerRef.current);
+      historyRef.current = [
+        {
+          code: initialCode,
+          diagramType: initialType,
+          nodePositions: initNodePos || {},
+          edgePositions: initEdgePos || {},
+          seqPositions: initSeqPos || {},
+        },
+      ];
+      historyIdxRef.current = 0;
+      setHistoryIdx(0);
+    },
+    []
+  );
 
   const pushHistory = useCallback(
     (
       nextCode,
       nextType = diagramTypeRef.current,
       nextNodePos = nodePositionsRef.current,
-      nextSeqPos = seqPositionsRef.current
+      nextSeqPos = seqPositionsRef.current,
+      nextEdgePos = edgePositionsRef.current
     ) => {
       clearTimeout(historyTimerRef.current);
       const cur = historyRef.current[historyIdxRef.current];
@@ -291,6 +309,7 @@ function App() {
         cur.code === nextCode &&
         cur.diagramType === nextType &&
         JSON.stringify(cur.nodePositions) === JSON.stringify(nextNodePos) &&
+        JSON.stringify(cur.edgePositions || {}) === JSON.stringify(nextEdgePos || {}) &&
         JSON.stringify(cur.seqPositions) === JSON.stringify(nextSeqPos)
       ) {
         return;
@@ -300,6 +319,7 @@ function App() {
         code: nextCode,
         diagramType: nextType,
         nodePositions: { ...(nextNodePos || {}) },
+        edgePositions: { ...(nextEdgePos || {}) },
         seqPositions: { ...(nextSeqPos || {}) },
       });
       if (historyRef.current.length > 100) historyRef.current.shift();
@@ -313,7 +333,14 @@ function App() {
     (nextCode, nextType = diagramTypeRef.current) => {
       clearTimeout(historyTimerRef.current);
       historyTimerRef.current = setTimeout(
-        () => pushHistory(nextCode, nextType, nodePositionsRef.current, seqPositionsRef.current),
+        () =>
+          pushHistory(
+            nextCode,
+            nextType,
+            nodePositionsRef.current,
+            seqPositionsRef.current,
+            edgePositionsRef.current
+          ),
         380
       );
     },
@@ -324,8 +351,17 @@ function App() {
     (nextCode, immediate = true) => {
       codeRef.current = nextCode;
       setCode(nextCode);
-      if (immediate) pushHistory(nextCode, diagramTypeRef.current, nodePositionsRef.current, seqPositionsRef.current);
-      else queueHistory(nextCode, diagramTypeRef.current);
+      if (immediate) {
+        pushHistory(
+          nextCode,
+          diagramTypeRef.current,
+          nodePositionsRef.current,
+          seqPositionsRef.current,
+          edgePositionsRef.current
+        );
+      } else {
+        queueHistory(nextCode, diagramTypeRef.current);
+      }
     },
     [pushHistory, queueHistory]
   );
@@ -341,6 +377,7 @@ function App() {
     setDiagramType(snap.diagramType);
     setCode(snap.code);
     setNodePositions(snap.nodePositions || {});
+    setEdgePositions(snap.edgePositions || {});
     setSeqPositions(snap.seqPositions || {});
     setSelectedItem(null);
   }, []);
@@ -353,6 +390,7 @@ function App() {
     setDiagramType(snap.diagramType);
     setCode(snap.code);
     setNodePositions(snap.nodePositions || {});
+    setEdgePositions(snap.edgePositions || {});
     setSeqPositions(snap.seqPositions || {});
     setSelectedItem(null);
   }, []);
@@ -379,6 +417,7 @@ function App() {
             setDiagramType(loadedType);
             if (c) setCode(c);
             if (savedData.nodePositions) setNodePositions(savedData.nodePositions);
+            if (savedData.edgePositions) setEdgePositions(savedData.edgePositions);
             if (savedData.seqPositions) setSeqPositions(savedData.seqPositions);
             setTypeChosen(true);
           }
@@ -430,8 +469,10 @@ function App() {
               const savedCode =
                 savedData.code !== undefined && savedData.code !== null ? savedData.code : '';
               const savedNodePos = savedData.nodePositions || {};
+              const savedEdgePos = savedData.edgePositions || {};
               const savedSeqPos = savedData.seqPositions || {};
               setNodePositions(savedNodePos);
+              setEdgePositions(savedEdgePos);
               setSeqPositions(savedSeqPos);
 
               const trimmed = savedCode.trim();
@@ -445,20 +486,20 @@ function App() {
                 const c = savedCode || DIAGRAM_TYPE_CONFIG[loadedType]?.initialCode || INITIAL_SEQUENCE_CODE;
                 setDiagramType(loadedType);
                 setCode(c);
-                resetHistory(c, loadedType, savedNodePos, savedSeqPos);
+                resetHistory(c, loadedType, savedNodePos, savedSeqPos, savedEdgePos);
                 setTypeChosen(true);
               } else if (hasSubstantialCode) {
                 loadedType = /^\s*(flowchart|graph)\b/i.test(savedCode) ? 'flow' : 'sequence';
                 setDiagramType(loadedType);
                 setCode(savedCode);
-                resetHistory(savedCode, loadedType, savedNodePos, savedSeqPos);
+                resetHistory(savedCode, loadedType, savedNodePos, savedSeqPos, savedEdgePos);
                 setTypeChosen(true);
               } else {
                 const fallbackType = loadedType || 'sequence';
                 const c = savedCode || INITIAL_SEQUENCE_CODE;
                 setDiagramType(fallbackType);
                 setCode(c);
-                resetHistory(c, fallbackType, savedNodePos, savedSeqPos);
+                resetHistory(c, fallbackType, savedNodePos, savedSeqPos, savedEdgePos);
                 setTypeChosen(false);
               }
 
@@ -498,6 +539,7 @@ function App() {
         typeChosen: true,
         code,
         nodePositions,
+        edgePositions,
         seqPositions,
         viewMode,
         isEditorCollapsed: viewMode === 'diagram',
@@ -516,7 +558,17 @@ function App() {
         window.pluginAPI.notify('Diagram saved successfully', 'success');
       }
     },
-    [diagramType, code, nodePositions, seqPositions, viewMode, editorWidth, fileId, contentDoc]
+    [
+      diagramType,
+      code,
+      nodePositions,
+      edgePositions,
+      seqPositions,
+      viewMode,
+      editorWidth,
+      fileId,
+      contentDoc,
+    ]
   );
 
   const isInitialMount = useRef(true);
@@ -537,6 +589,7 @@ function App() {
     diagramType,
     code,
     nodePositions,
+    edgePositions,
     seqPositions,
     viewMode,
     editorWidth,
@@ -612,29 +665,31 @@ function App() {
   const handleAutoLayout = useCallback(() => {
     const empty = {};
     nodePositionsRef.current = empty;
+    edgePositionsRef.current = empty;
     seqPositionsRef.current = empty;
     setNodePositions(empty);
+    setEdgePositions(empty);
     setSeqPositions(empty);
     if (canvasElRef.current) {
       if (diagramTypeRef.current === 'flow') {
-        applyFlowPositionsToDOM(canvasElRef.current, codeRef.current, empty);
+        applyFlowPositionsToDOM(canvasElRef.current, codeRef.current, empty, empty);
       } else {
         applySequencePositionsToDOM(canvasElRef.current, empty);
       }
     }
-    pushHistory(codeRef.current, diagramTypeRef.current, empty, empty);
+    pushHistory(codeRef.current, diagramTypeRef.current, empty, empty, empty);
     setTimeout(handleZoomFit, 40);
   }, [pushHistory, handleZoomFit]);
 
-  // Keep DOM positions synced whenever nodePositions / seqPositions change (e.g. Undo / Redo)
+  // Keep DOM positions synced whenever nodePositions / edgePositions / seqPositions change (e.g. Undo / Redo)
   useEffect(() => {
     if (!canvasElRef.current) return;
     if (diagramType === 'flow') {
-      applyFlowPositionsToDOM(canvasElRef.current, code, nodePositions);
+      applyFlowPositionsToDOM(canvasElRef.current, code, nodePositions, edgePositions);
     } else {
       applySequencePositionsToDOM(canvasElRef.current, seqPositions);
     }
-  }, [nodePositions, seqPositions, diagramType, code]);
+  }, [nodePositions, edgePositions, seqPositions, diagramType, code]);
 
   // ── Render Mermaid SVG (Debounced on code / theme / mode change) ───────────
   useEffect(() => {
@@ -670,6 +725,7 @@ function App() {
             diagramType,
             isPreview,
             nodePositions: nodePositionsRef.current,
+            edgePositions: edgePositionsRef.current,
             seqPositions: seqPositionsRef.current,
           });
 
@@ -1093,6 +1149,34 @@ function App() {
     [commitCode]
   );
 
+  const handleResetFlowEdgePosition = useCallback(
+    (edgeIndex) => {
+      const parsed = parseFlowchartDSL(codeRef.current || '');
+      const key = getFlowEdgePositionKey(parsed.edges, edgeIndex);
+      if (!edgePositionsRef.current[key]) return;
+      const nextEdgePos = { ...edgePositionsRef.current };
+      delete nextEdgePos[key];
+      edgePositionsRef.current = nextEdgePos;
+      setEdgePositions(nextEdgePos);
+      if (canvasElRef.current) {
+        applyFlowPositionsToDOM(
+          canvasElRef.current,
+          codeRef.current,
+          nodePositionsRef.current,
+          nextEdgePos
+        );
+      }
+      pushHistory(
+        codeRef.current,
+        diagramTypeRef.current,
+        nodePositionsRef.current,
+        seqPositionsRef.current,
+        nextEdgePos
+      );
+    },
+    [pushHistory]
+  );
+
   const handleFlowDirection = useCallback(
     (dir) => {
       const lines = (codeRef.current || '').split('\n');
@@ -1103,7 +1187,9 @@ function App() {
         lines.unshift(`flowchart ${dir}`);
       }
       nodePositionsRef.current = {};
+      edgePositionsRef.current = {};
       setNodePositions({});
+      setEdgePositions({});
       hasAutoFittedRef.current = false;
       commitCode(lines.join('\n'), true);
     },
@@ -1118,12 +1204,14 @@ function App() {
       setSelectedItem(null);
       setQuickAddMenu(null);
       nodePositionsRef.current = {};
+      edgePositionsRef.current = {};
       seqPositionsRef.current = {};
       setNodePositions({});
+      setEdgePositions({});
       setSeqPositions({});
       const template = DIAGRAM_TYPE_CONFIG[type]?.initialCode || INITIAL_SEQUENCE_CODE;
       setCode(template);
-      pushHistory(template, type, {}, {});
+      pushHistory(template, type, {}, {}, {});
     },
     [pushHistory]
   );
@@ -1136,13 +1224,15 @@ function App() {
       setSelectedItem(null);
       setQuickAddMenu(null);
       nodePositionsRef.current = {};
+      edgePositionsRef.current = {};
       seqPositionsRef.current = {};
       setNodePositions({});
+      setEdgePositions({});
       setSeqPositions({});
       hasAutoFittedRef.current = false;
       const exCode = DIAGRAM_TYPE_CONFIG[chosenType]?.exampleCode || DEFAULT_EXAMPLE_CODE;
       setCode(exCode);
-      pushHistory(exCode, chosenType, {}, {});
+      pushHistory(exCode, chosenType, {}, {}, {});
       setTimeout(handleZoomFit, 180);
     },
     [diagramType, handleZoomFit, pushHistory]
@@ -1154,7 +1244,9 @@ function App() {
     if (!container) return;
 
     container.querySelectorAll('.seq-selected').forEach((el) => el.classList.remove('seq-selected'));
-    container.querySelectorAll('.flow-edge-add-btn').forEach((el) => el.classList.remove('visible'));
+    container
+      .querySelectorAll('.flow-edge-control-group')
+      .forEach((el) => el.classList.remove('visible', 'selected'));
 
     if (!selectedItem) return;
     const { type, data } = selectedItem;
@@ -1180,10 +1272,10 @@ function App() {
         .querySelectorAll(`[data-component-type="flow-edge"][data-component-index="${data.index}"]`)
         .forEach((el) => el.classList.add('seq-selected'));
       container
-        .querySelectorAll(`[data-edge-add-index="${data.index}"]`)
-        .forEach((el) => el.classList.add('visible'));
+        .querySelectorAll(`.flow-edge-control-group[data-edge-control-group="${data.index}"]`)
+        .forEach((el) => el.classList.add('visible', 'selected'));
     }
-  }, [selectedItem, code, diagramType]);
+  }, [selectedItem, code, diagramType, edgePositions]);
 
   // ── Keyboard Shortcuts ─────────────────────────────────────────────────────
   useEffect(() => {
@@ -1245,14 +1337,65 @@ function App() {
     handleDeleteFlowEdge,
   ]);
 
-  // ── Canvas Mouse Interaction: Connector Drag | Element Move | Whole Diagram Pan
+  // Helpers for reading SVG coordinates and node bounds during orthogonal line dragging
+  const clientToSvgCoords = useCallback((clientX, clientY) => {
+    const svgEl = canvasElRef.current?.querySelector('svg');
+    if (!svgEl) return { x: 0, y: 0 };
+    try {
+      const ctm = svgEl.getScreenCTM?.();
+      if (ctm && Math.abs(ctm.a) > 1e-4 && Math.abs(ctm.d) > 1e-4) {
+        const inv = ctm.inverse();
+        return {
+          x: inv.a * clientX + inv.c * clientY + inv.e,
+          y: inv.b * clientX + inv.d * clientY + inv.f,
+        };
+      }
+    } catch (_) {}
+    const rect = svgEl.getBoundingClientRect();
+    const vb = (svgEl.getAttribute('viewBox') || '0 0 100 100').split(/\s+/).map(Number);
+    const z = zoomRef.current || 1;
+    return {
+      x: (vb[0] || 0) + (clientX - rect.left) / z,
+      y: (vb[1] || 0) + (clientY - rect.top) / z,
+    };
+  }, []);
+
+  const readFlowNodeRectFromDOM = useCallback((nodeId) => {
+    const g = canvasElRef.current?.querySelector(
+      `g[data-component-type="flow-node"][data-component-id="${nodeId}"]`
+    );
+    if (!g) return null;
+    const baseX = parseFloat(g.getAttribute('data-base-x') || '0');
+    const baseY = parseFloat(g.getAttribute('data-base-y') || '0');
+    const bx = parseFloat(g.getAttribute('data-box-x') || '-60');
+    const by = parseFloat(g.getAttribute('data-box-y') || '-20');
+    const bw = parseFloat(g.getAttribute('data-box-w') || '120');
+    const bh = parseFloat(g.getAttribute('data-box-h') || '40');
+    const off = nodePositionsRef.current?.[nodeId] || { dx: 0, dy: 0 };
+    const cx = baseX + (off.dx || 0);
+    const cy = baseY + (off.dy || 0);
+    return {
+      id: nodeId,
+      cx,
+      cy,
+      left: cx + bx,
+      right: cx + bx + bw,
+      top: cy + by,
+      bottom: cy + by + bh,
+      w: bw,
+      h: bh,
+      shape: g.getAttribute('data-node-shape') || 'rect',
+    };
+  }, []);
+
+  // ── Canvas Mouse Interaction: Connector Drag | Line Position | Element Move | Whole Diagram Pan
   const handleCanvasMouseDown = (e) => {
     if (e.button !== 0 || isPreview) return;
 
     const wrapRect = canvasContainerRef.current?.getBoundingClientRect();
     if (!wrapRect) return;
 
-    // 1. Drag / Click on a Flow Node's Black Dot Edge Handle
+    // 1. Drag / Click on a Flow Node's Edge Connector Handle
     const flowHandle = e.target.closest('[data-flow-handle]');
     if (flowHandle && diagramTypeRef.current === 'flow') {
       e.preventDefault();
@@ -1277,36 +1420,105 @@ function App() {
       return;
     }
 
-    // 2. Drag / Click on a Flow Edge's midpoint dot
-    const edgeAddBtn = e.target.closest('[data-edge-add-index]');
-    if (edgeAddBtn && diagramTypeRef.current === 'flow') {
+    // 2. Drag on a Selected Flow Edge's Endpoint Handle (to move arrow/start to another side or node)
+    const endpointHandle = e.target.closest('[data-edge-endpoint-handle]');
+    if (endpointHandle && diagramTypeRef.current === 'flow') {
       e.preventDefault();
       e.stopPropagation();
       setQuickAddMenu(null);
-      const edgeIndex = parseInt(edgeAddBtn.getAttribute('data-edge-add-index'), 10);
+      const role = endpointHandle.getAttribute('data-edge-endpoint-handle');
+      const edgeIndex = parseInt(endpointHandle.getAttribute('data-edge-index'), 10);
       const parsed = parseFlowchartDSL(codeRef.current || '');
       const edge = parsed.edges[edgeIndex];
-      if (edge) {
-        const bg = edgeAddBtn.querySelector('.flow-edge-add-bg') || edgeAddBtn;
-        const br = bg.getBoundingClientRect();
-        const startX = br.left + br.width / 2 - wrapRect.left;
-        const startY = br.top + br.height / 2 - wrapRect.top;
-        setConnectDrag({
-          mode: 'flow-edge',
+      const pathEl = canvasElRef.current?.querySelector(
+        `path[data-component-type="flow-edge"]:not(.seq-hitbox)[data-component-index="${edgeIndex}"]`
+      );
+      if (edge && pathEl) {
+        const dotEl = endpointHandle.querySelector('.flow-edge-endpoint-dot') || endpointHandle;
+        const hr = dotEl.getBoundingClientRect();
+        const handleX = hr.left + hr.width / 2 - wrapRect.left;
+        const handleY = hr.top + hr.height / 2 - wrapRect.top;
+        const edgeKey = pathEl.getAttribute('data-edge-key') || getFlowEdgePositionKey(parsed.edges, edgeIndex);
+        const sourceSide = pathEl.getAttribute('data-source-side') || 'bottom';
+        const targetSide = pathEl.getAttribute('data-target-side') || 'top';
+        elementDragRef.current = {
+          kind: 'flow-edge-endpoint',
+          role,
           edgeIndex,
+          edgeKey,
           edge,
-          sourceId: edge.from,
-          startX,
-          startY,
-          curX: e.clientX - wrapRect.left,
-          curY: e.clientY - wrapRect.top,
-          targetId: null,
-        });
+          origSourceSide: sourceSide,
+          origTargetSide: targetSide,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          handleX,
+          handleY,
+          hasMoved: false,
+          reconnectedNodeId: null,
+          reconnectedSide: null,
+          latestEdgePositions: edgePositionsRef.current,
+        };
+        clickedSelectableRef.current = pathEl;
       }
       return;
     }
 
-    // 3. Drag on a Sequence Participant's Black Dot Handle
+    // 3. Click / Drag on an Orthogonal Line Segment Connector Handle (`[data-edge-seg-handle]`)
+    const segHandle = e.target.closest('[data-edge-seg-handle]');
+    if (segHandle && diagramTypeRef.current === 'flow') {
+      e.preventDefault();
+      e.stopPropagation();
+      setQuickAddMenu(null);
+      const edgeIndex = parseInt(segHandle.getAttribute('data-edge-index'), 10);
+      const segIndex = parseInt(segHandle.getAttribute('data-edge-seg-handle'), 10);
+      const orient = segHandle.getAttribute('data-seg-orient') || 'h';
+      const parsed = parseFlowchartDSL(codeRef.current || '');
+      const edge = parsed.edges[edgeIndex];
+      const pathEl = canvasElRef.current?.querySelector(
+        `path[data-component-type="flow-edge"]:not(.seq-hitbox)[data-component-index="${edgeIndex}"]`
+      );
+      if (edge && pathEl) {
+        const dotEl = segHandle.querySelector('.flow-edge-seg-dot') || segHandle;
+        const hr = dotEl.getBoundingClientRect();
+        const handleX = hr.left + hr.width / 2 - wrapRect.left;
+        const handleY = hr.top + hr.height / 2 - wrapRect.top;
+        let initialPts = [];
+        try {
+          initialPts = JSON.parse(pathEl.getAttribute('data-ortho-pts') || '[]');
+        } catch (_) {}
+        const rectA = readFlowNodeRectFromDOM(edge.from);
+        const rectB = readFlowNodeRectFromDOM(edge.to);
+        if (initialPts.length >= 2 && rectA && rectB) {
+          const edgeKey =
+            pathEl.getAttribute('data-edge-key') || getFlowEdgePositionKey(parsed.edges, edgeIndex);
+          elementDragRef.current = {
+            kind: 'flow-edge-seg',
+            startedOnConnector: true,
+            handleX,
+            handleY,
+            edgeIndex,
+            edgeKey,
+            edge,
+            segIndex,
+            orient,
+            initialPts,
+            sourceSide: pathEl.getAttribute('data-source-side') || 'bottom',
+            targetSide: pathEl.getAttribute('data-target-side') || 'top',
+            rectA,
+            rectB,
+            hasArrow: edge.arrowType !== '---',
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            hasMoved: false,
+            latestEdgePositions: edgePositionsRef.current,
+          };
+          clickedSelectableRef.current = pathEl;
+          return;
+        }
+      }
+    }
+
+    // 4. Drag on a Sequence Participant's Connector Handle
     const seqHandle = e.target.closest('[data-seq-handle]');
     if (seqHandle && diagramTypeRef.current === 'sequence') {
       e.preventDefault();
@@ -1328,7 +1540,7 @@ function App() {
       return;
     }
 
-    // 4. Dragging a Flow Node element to move it to required position
+    // 5. Dragging a Flow Node element to move it to required position
     const flowNodeEl = e.target.closest('[data-component-type="flow-node"]');
     if (flowNodeEl && diagramTypeRef.current === 'flow') {
       e.preventDefault();
@@ -1350,7 +1562,58 @@ function App() {
       return;
     }
 
-    // 5. Dragging a Note element in Sequence Diagram
+    // 6. Dragging directly on a Flow Edge path / hitbox to slide that orthogonal segment (or click to select)
+    const flowEdgeEl = e.target.closest('path[data-component-type="flow-edge"]');
+    if (flowEdgeEl && diagramTypeRef.current === 'flow') {
+      e.preventDefault();
+      setQuickAddMenu(null);
+      const edgeIndex = parseInt(flowEdgeEl.getAttribute('data-component-index'), 10);
+      const parsed = parseFlowchartDSL(codeRef.current || '');
+      const edge = parsed.edges[edgeIndex];
+      const realPathEl = canvasElRef.current?.querySelector(
+        `path[data-component-type="flow-edge"]:not(.seq-hitbox)[data-component-index="${edgeIndex}"]`
+      );
+      if (edge && realPathEl) {
+        let initialPts = [];
+        try {
+          initialPts = JSON.parse(realPathEl.getAttribute('data-ortho-pts') || '[]');
+        } catch (_) {}
+        const rectA = readFlowNodeRectFromDOM(edge.from);
+        const rectB = readFlowNodeRectFromDOM(edge.to);
+        if (initialPts.length >= 2 && rectA && rectB) {
+          const svgPt = clientToSvgCoords(e.clientX, e.clientY);
+          const segIndex = findNearestOrthogonalSegment(initialPts, svgPt.x, svgPt.y);
+          const pA = initialPts[segIndex];
+          const pB = initialPts[segIndex + 1];
+          const orient = Math.abs(pA.y - pB.y) <= Math.abs(pA.x - pB.x) ? 'h' : 'v';
+          const edgeKey =
+            realPathEl.getAttribute('data-edge-key') ||
+            getFlowEdgePositionKey(parsed.edges, edgeIndex);
+          elementDragRef.current = {
+            kind: 'flow-edge-seg',
+            edgeIndex,
+            edgeKey,
+            edge,
+            segIndex,
+            orient,
+            initialPts,
+            sourceSide: realPathEl.getAttribute('data-source-side') || 'bottom',
+            targetSide: realPathEl.getAttribute('data-target-side') || 'top',
+            rectA,
+            rectB,
+            hasArrow: edge.arrowType !== '---',
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            hasMoved: false,
+            latestEdgePositions: edgePositionsRef.current,
+          };
+          clickedSelectableRef.current = realPathEl;
+          return;
+        }
+      }
+    }
+
+    // 7. Dragging a Note element in Sequence Diagram
     const seqNoteEl = e.target.closest('[data-component-type="note"]');
     if (seqNoteEl && diagramTypeRef.current === 'sequence') {
       e.preventDefault();
@@ -1373,12 +1636,37 @@ function App() {
       return;
     }
 
-    // 6. No movable element grabbed -> Pan/move the whole diagram!
+    // 8. No movable element grabbed -> Pan/move the whole diagram!
     isPanningRef.current = true;
     setIsPanningUI(true);
     mouseDownPosRef.current = { x: e.clientX, y: e.clientY };
     panStartRef.current = { x: e.clientX - translate.x, y: e.clientY - translate.y };
     clickedSelectableRef.current = e.target.closest('[data-component-type]');
+  };
+
+  // Double-click on a flow edge opens the quick Insert/Branch step popover right on the canvas
+  const handleCanvasDoubleClick = (e) => {
+    if (isPreview || diagramTypeRef.current !== 'flow') return;
+    const edgeEl = e.target.closest('[data-component-type="flow-edge"]');
+    if (!edgeEl) return;
+    const wrapRect = canvasContainerRef.current?.getBoundingClientRect();
+    if (!wrapRect) return;
+    const edgeIndex = parseInt(edgeEl.getAttribute('data-component-index'), 10);
+    const parsed = parseFlowchartDSL(codeRef.current || '');
+    const edge = parsed.edges[edgeIndex];
+    if (!edge) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setQuickAddMenu({
+      mode: 'edge',
+      edgeIndex,
+      edge,
+      sourceId: edge.from,
+      x: e.clientX - wrapRect.left + 8,
+      y: e.clientY - wrapRect.top + 8,
+      boundsW: wrapRect.width || 900,
+      boundsH: wrapRect.height || 640,
+    });
   };
 
   const clearDropTargets = useCallback(() => {
@@ -1443,11 +1731,127 @@ function App() {
         return;
       }
 
-      // B. Moving an individual element on the canvas at 60fps
+      // B. Moving an orthogonal line segment, endpoint anchor, or node element at 60fps
       const elDrag = elementDragRef.current;
       if (elDrag) {
         const screenDx = e.clientX - elDrag.startClientX;
         const screenDy = e.clientY - elDrag.startClientY;
+
+        if (elDrag.kind === 'flow-edge-seg') {
+          if (!elDrag.hasMoved && Math.hypot(screenDx, screenDy) > 3) {
+            elDrag.hasMoved = true;
+            setDraggingEdgeOrientUI(elDrag.orient);
+            setSelectedItem({
+              type: 'flow-edge',
+              data: { ...elDrag.edge, index: elDrag.edgeIndex },
+            });
+          }
+          if (elDrag.hasMoved && canvasElRef.current) {
+            const z = zoomRef.current || 1;
+            const dx = screenDx / z;
+            const dy = screenDy / z;
+            const res = applyOrthogonalSegmentDrag(
+              elDrag.initialPts,
+              elDrag.segIndex,
+              dx,
+              dy,
+              elDrag.rectA,
+              elDrag.sourceSide,
+              elDrag.rectB,
+              elDrag.targetSide,
+              elDrag.hasArrow
+            );
+            const updatedEdgePos = {
+              ...edgePositionsRef.current,
+              [elDrag.edgeKey]: {
+                sourceSide: res.sourceSide,
+                targetSide: res.targetSide,
+                interiorPts: res.interiorPts,
+              },
+            };
+            elDrag.latestEdgePositions = updatedEdgePos;
+            applyFlowPositionsToDOM(
+              canvasElRef.current,
+              codeRef.current,
+              nodePositionsRef.current,
+              updatedEdgePos
+            );
+            canvasElRef.current
+              .querySelectorAll(
+                `.flow-edge-control-group[data-edge-control-group="${elDrag.edgeIndex}"]`
+              )
+              .forEach((el) => el.classList.add('visible', 'selected'));
+          }
+          return;
+        }
+
+        if (elDrag.kind === 'flow-edge-endpoint') {
+          if (!elDrag.hasMoved && Math.hypot(screenDx, screenDy) > 3) {
+            elDrag.hasMoved = true;
+            setIsDraggingNodeUI(true);
+          }
+          if (elDrag.hasMoved && canvasElRef.current) {
+            clearDropTargets();
+            const svgPt = clientToSvgCoords(e.clientX, e.clientY);
+            const hitEl = document.elementFromPoint(e.clientX, e.clientY);
+            const hoveredNodeEl = hitEl?.closest?.('[data-component-type="flow-node"]');
+            const hoveredNodeId = hoveredNodeEl?.getAttribute('data-component-id');
+            const ownNodeId = elDrag.role === 'source' ? elDrag.edge.from : elDrag.edge.to;
+            const otherNodeId = elDrag.role === 'source' ? elDrag.edge.to : elDrag.edge.from;
+            const activeNodeId =
+              hoveredNodeId && hoveredNodeId !== otherNodeId ? hoveredNodeId : ownNodeId;
+            const nRect = readFlowNodeRectFromDOM(activeNodeId);
+            if (nRect) {
+              const sideCandidates = [
+                { side: 'top', x: nRect.cx, y: nRect.top },
+                { side: 'right', x: nRect.right, y: nRect.cy },
+                { side: 'bottom', x: nRect.cx, y: nRect.bottom },
+                { side: 'left', x: nRect.left, y: nRect.cy },
+              ];
+              let bestSide = elDrag.role === 'source' ? elDrag.origSourceSide : elDrag.origTargetSide;
+              let bestDist = Infinity;
+              sideCandidates.forEach((c) => {
+                const d = Math.hypot(svgPt.x - c.x, svgPt.y - c.y);
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestSide = c.side;
+                }
+              });
+
+              if (activeNodeId !== ownNodeId && hoveredNodeEl) {
+                hoveredNodeEl.classList.add('flow-connect-target');
+                elDrag.reconnectedNodeId = activeNodeId;
+                elDrag.reconnectedSide = bestSide;
+              } else {
+                elDrag.reconnectedNodeId = null;
+                elDrag.reconnectedSide = null;
+                const nextPosEntry = {
+                  sourceSide: elDrag.role === 'source' ? bestSide : elDrag.origSourceSide,
+                  targetSide: elDrag.role === 'target' ? bestSide : elDrag.origTargetSide,
+                  interiorPts: [],
+                };
+                const updatedEdgePos = {
+                  ...edgePositionsRef.current,
+                  [elDrag.edgeKey]: nextPosEntry,
+                };
+                elDrag.latestEdgePositions = updatedEdgePos;
+                applyFlowPositionsToDOM(
+                  canvasElRef.current,
+                  codeRef.current,
+                  nodePositionsRef.current,
+                  updatedEdgePos
+                );
+                canvasElRef.current
+                  .querySelectorAll(
+                    `.flow-edge-control-group[data-edge-control-group="${elDrag.edgeIndex}"]`
+                  )
+                  .forEach((el) => el.classList.add('visible', 'selected'));
+              }
+            }
+          }
+          return;
+        }
+
         if (!elDrag.hasMoved && Math.hypot(screenDx, screenDy) > 4) {
           elDrag.hasMoved = true;
           setIsDraggingNodeUI(true);
@@ -1475,7 +1879,12 @@ function App() {
               [elDrag.id]: { dx: nextDx, dy: nextDy },
             };
             elDrag.latestPositions = updatedPos;
-            applyFlowPositionsToDOM(canvasElRef.current, codeRef.current, updatedPos);
+            applyFlowPositionsToDOM(
+              canvasElRef.current,
+              codeRef.current,
+              updatedPos,
+              edgePositionsRef.current
+            );
           } else if (elDrag.kind === 'seq-note') {
             const updatedSeqPos = {
               ...seqPositionsRef.current,
@@ -1495,7 +1904,7 @@ function App() {
         y: e.clientY - panStartRef.current.y,
       });
     },
-    [clearDropTargets]
+    [clearDropTargets, clientToSvgCoords, readFlowNodeRectFromDOM]
   );
 
   const selectFromElement = useCallback((selectable) => {
@@ -1615,20 +2024,78 @@ function App() {
         return;
       }
 
-      // B. Finish element move or click-select
+      // B. Finish element / orthogonal line move or click-select
       const elDrag = elementDragRef.current;
       if (elDrag) {
         elementDragRef.current = null;
         setIsDraggingNodeUI(false);
+        setDraggingEdgeOrientUI(null);
+        clearDropTargets();
+
         if (elDrag.hasMoved) {
-          if (elDrag.kind === 'flow-node') {
+          if (elDrag.kind === 'flow-edge-seg') {
+            edgePositionsRef.current = elDrag.latestEdgePositions;
+            setEdgePositions(elDrag.latestEdgePositions);
+            pushHistory(
+              codeRef.current,
+              diagramTypeRef.current,
+              nodePositionsRef.current,
+              seqPositionsRef.current,
+              elDrag.latestEdgePositions
+            );
+          } else if (elDrag.kind === 'flow-edge-endpoint') {
+            if (elDrag.reconnectedNodeId) {
+              const patch =
+                elDrag.role === 'source'
+                  ? { from: elDrag.reconnectedNodeId }
+                  : { to: elDrag.reconnectedNodeId };
+              const nextCode = updateEdgeInCode(codeRef.current, elDrag.edgeIndex, patch);
+              const nextParsed = parseFlowchartDSL(nextCode);
+              const newKey = getFlowEdgePositionKey(nextParsed.edges, elDrag.edgeIndex);
+              const nextEdgePos = { ...edgePositionsRef.current };
+              delete nextEdgePos[elDrag.edgeKey];
+              nextEdgePos[newKey] = {
+                sourceSide: elDrag.role === 'source' ? elDrag.reconnectedSide : elDrag.origSourceSide,
+                targetSide: elDrag.role === 'target' ? elDrag.reconnectedSide : elDrag.origTargetSide,
+                interiorPts: [],
+              };
+              edgePositionsRef.current = nextEdgePos;
+              setEdgePositions(nextEdgePos);
+              codeRef.current = nextCode;
+              setCode(nextCode);
+              if (nextParsed.edges[elDrag.edgeIndex]) {
+                setSelectedItem({
+                  type: 'flow-edge',
+                  data: { ...nextParsed.edges[elDrag.edgeIndex], index: elDrag.edgeIndex },
+                });
+              }
+              pushHistory(
+                nextCode,
+                diagramTypeRef.current,
+                nodePositionsRef.current,
+                seqPositionsRef.current,
+                nextEdgePos
+              );
+            } else {
+              edgePositionsRef.current = elDrag.latestEdgePositions;
+              setEdgePositions(elDrag.latestEdgePositions);
+              pushHistory(
+                codeRef.current,
+                diagramTypeRef.current,
+                nodePositionsRef.current,
+                seqPositionsRef.current,
+                elDrag.latestEdgePositions
+              );
+            }
+          } else if (elDrag.kind === 'flow-node') {
             nodePositionsRef.current = elDrag.latestPositions;
             setNodePositions(elDrag.latestPositions);
             pushHistory(
               codeRef.current,
               diagramTypeRef.current,
               elDrag.latestPositions,
-              seqPositionsRef.current
+              seqPositionsRef.current,
+              edgePositionsRef.current
             );
           } else if (elDrag.kind === 'seq-note') {
             seqPositionsRef.current = elDrag.latestPositions;
@@ -1637,11 +2104,37 @@ function App() {
               codeRef.current,
               diagramTypeRef.current,
               nodePositionsRef.current,
-              elDrag.latestPositions
+              elDrag.latestPositions,
+              edgePositionsRef.current
             );
           }
         } else {
           selectFromElement(clickedSelectableRef.current);
+          // Clicking (without dragging) on an edge connector dot opens the Add/Insert Node popover like before
+          if (
+            (elDrag.kind === 'flow-edge-seg' && elDrag.startedOnConnector) ||
+            elDrag.kind === 'flow-edge-endpoint'
+          ) {
+            const wrapRect = canvasContainerRef.current?.getBoundingClientRect();
+            const menuX =
+              elDrag.handleX !== undefined
+                ? elDrag.handleX + 14
+                : (wrapRect ? e.clientX - wrapRect.left : e.clientX) + 14;
+            const menuY =
+              elDrag.handleY !== undefined
+                ? elDrag.handleY + 10
+                : (wrapRect ? e.clientY - wrapRect.top : e.clientY) + 10;
+            setQuickAddMenu({
+              mode: 'edge',
+              edgeIndex: elDrag.edgeIndex,
+              edge: elDrag.edge,
+              sourceId: elDrag.edge.from,
+              x: menuX,
+              y: menuY,
+              boundsW: wrapRect?.width || 900,
+              boundsH: wrapRect?.height || 640,
+            });
+          }
         }
         return;
       }
@@ -1747,7 +2240,9 @@ function App() {
 
     const svgClone = svgEl.cloneNode(true);
     svgClone
-      .querySelectorAll('.flow-node-handle-group, .flow-edge-add-btn, .seq-hitbox')
+      .querySelectorAll(
+        '.flow-node-handle-group, .flow-edge-add-btn, .flow-edge-handles-layer, .seq-hitbox'
+      )
       .forEach((el) => el.remove());
 
     if (exportBox) {
@@ -1796,6 +2291,7 @@ function App() {
           typeChosen: true,
           code: codeRef.current,
           nodePositions: nodePositionsRef.current,
+          edgePositions: edgePositionsRef.current,
           seqPositions: seqPositionsRef.current,
           viewMode,
           isEditorCollapsed: viewMode === 'diagram',
@@ -2120,8 +2616,9 @@ Only output raw Sequence DSL code, without markdown code fences or explanations.
 
         <div
           ref={canvasContainerRef}
-          className={`sd-canvas-wrap${connectDrag ? ' connecting' : ''}${isPanningUI ? ' panning' : ''}${isDraggingNodeUI ? ' dragging-node' : ''}`}
+          className={`sd-canvas-wrap${connectDrag ? ' connecting' : ''}${isPanningUI ? ' panning' : ''}${isDraggingNodeUI ? ' dragging-node' : ''}${draggingEdgeOrientUI ? ` dragging-edge-${draggingEdgeOrientUI}` : ''}`}
           onMouseDown={handleCanvasMouseDown}
+          onDoubleClick={handleCanvasDoubleClick}
           style={{ display: viewMode === 'code' ? 'none' : 'block', background: P.canvas }}
         >
           {canvasDotsSvg}
@@ -2378,6 +2875,15 @@ Only output raw Sequence DSL code, without markdown code fences or explanations.
                 theme={theme}
                 selectedItem={selectedItem}
                 nodes={parsedFlowDSL.nodes}
+                hasCustomEdgePosition={
+                  selectedItem.type === 'flow-edge' &&
+                  Boolean(
+                    edgePositions[
+                      getFlowEdgePositionKey(parsedFlowDSL.edges, selectedItem.data?.index)
+                    ]
+                  )
+                }
+                onResetEdgePosition={handleResetFlowEdgePosition}
                 onUpdateNode={handleUpdateFlowNode}
                 onDeleteNode={handleDeleteFlowNode}
                 onAddEdge={handleAddFlowEdge}

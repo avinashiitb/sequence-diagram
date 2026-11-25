@@ -131,6 +131,8 @@ export function FlowPropertiesPanel({
   theme = 'light',
   selectedItem,
   nodes = [],
+  hasCustomEdgePosition = false,
+  onResetEdgePosition,
   onUpdateNode,
   onDeleteNode,
   onUpdateEdge,
@@ -789,6 +791,45 @@ export function FlowPropertiesPanel({
                 );
               })}
             </div>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '8px 10px',
+              borderRadius: 8,
+              background: P.field,
+              border: `1px solid ${P.border}`,
+            }}
+          >
+            <span style={{ fontSize: 11, color: P.subtle, lineHeight: 1.35 }}>
+              Drag connector dots on the line to move segments or endpoints
+            </span>
+            {hasCustomEdgePosition && (
+              <button
+                type="button"
+                onClick={() => onResetEdgePosition?.(data.index)}
+                style={{
+                  height: 24,
+                  padding: '0 8px',
+                  border: `1px solid ${P.border}`,
+                  borderRadius: 6,
+                  background: P.surface,
+                  color: P.accent,
+                  fontSize: 11,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  fontFamily: FONT,
+                  flex: 'none',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Reset line
+              </button>
+            )}
           </div>
 
           <div

@@ -210,6 +210,7 @@ function validateAndTransform(rawContent) {
   } else if (rawContent && typeof rawContent === 'object') {
     explicitType = rawContent.diagramType || rawContent.data?.diagramType || null;
     if (rawContent.nodePositions) extraData.nodePositions = rawContent.nodePositions;
+    if (rawContent.edgePositions) extraData.edgePositions = rawContent.edgePositions;
     if (rawContent.seqPositions) extraData.seqPositions = rawContent.seqPositions;
 
     if (typeof rawContent.code === 'string') {
@@ -217,6 +218,7 @@ function validateAndTransform(rawContent) {
     } else if (rawContent.data && typeof rawContent.data.code === 'string') {
       code = cleanSequenceDsl(rawContent.data.code);
       if (rawContent.data.nodePositions) extraData.nodePositions = rawContent.data.nodePositions;
+      if (rawContent.data.edgePositions) extraData.edgePositions = rawContent.data.edgePositions;
       if (rawContent.data.seqPositions) extraData.seqPositions = rawContent.data.seqPositions;
     } else if (typeof rawContent.content === 'string') {
       code = cleanSequenceDsl(rawContent.content);

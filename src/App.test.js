@@ -14,7 +14,9 @@ import {
 } from './utils/sequenceSync';
 import {
   applyFlowPositionsToDOM,
+  applyOrthogonalSegmentDrag,
   computeOrthogonalFlowEdge,
+  getFlowEdgePositionKey,
   parseTranslate,
   getShapeBoxInGroup,
   preprocessFlowchartCode,
@@ -181,6 +183,82 @@ describe('Flowchart edge-to-flow DSL helpers', () => {
       { cx: 260, cy: 190, left: 200, right: 320, top: 165, bottom: 215, w: 120, h: 50, shape: 'rect' }
     );
     expect(route.d).not.toContain('C ');
+  });
+
+  test('renders draggable segment connectors and allows moving orthogonal line above arrow', () => {
+    const code = `flowchart TD
+    Auth{Is Authenticated?}
+    StepA[Validate Token]
+    Other[Fallback]
+    Auth -->|Yes| StepA
+    Other --> StepA
+`;
+    const container = document.createElement('div');
+    container.innerHTML = `
+      <svg viewBox="0 0 600 500">
+        <g>
+          <g class="edgePaths">
+            <path data-component-type="flow-edge" data-component-index="0" d=""></path>
+            <path data-component-type="flow-edge" data-component-index="1" d=""></path>
+          </g>
+          <g class="nodes">
+            <g data-component-type="flow-node" data-component-id="Auth" data-node-shape="diamond" data-base-x="320" data-base-y="140" data-box-x="-60" data-box-y="-60" data-box-w="120" data-box-h="120" transform="translate(320, 140)"></g>
+            <g data-component-type="flow-node" data-component-id="Other" data-node-shape="rect" data-base-x="80" data-base-y="140" data-box-x="-50" data-box-y="-20" data-box-w="100" data-box-h="40" transform="translate(80, 140)"></g>
+            <g data-component-type="flow-node" data-component-id="StepA" data-node-shape="rect" data-base-x="180" data-base-y="320" data-box-x="-70" data-box-y="-22" data-box-w="140" data-box-h="44" transform="translate(180, 320)"></g>
+          </g>
+          <g class="flow-edge-handles-layer">
+            <g class="flow-edge-control-group" data-edge-control-group="0"></g>
+            <g class="flow-edge-control-group" data-edge-control-group="1"></g>
+          </g>
+        </g>
+      </svg>
+    `;
+
+    applyFlowPositionsToDOM(container, code, {}, {});
+
+    // Verify segment connector handles are created in the top-most handles layer
+    const segHandles = container.querySelectorAll('[data-edge-control-group="0"] [data-edge-seg-handle]');
+    expect(segHandles.length).toBeGreaterThanOrEqual(2);
+
+    const path0 = container.querySelector('path[data-component-index="0"]');
+    const initialPts = JSON.parse(path0.getAttribute('data-ortho-pts'));
+    const rectAuth = { cx: 320, cy: 140, left: 260, right: 380, top: 80, bottom: 200, w: 120, h: 120, shape: 'diamond' };
+    const rectStepA = { cx: 180, cy: 320, left: 110, right: 250, top: 298, bottom: 342, w: 140, h: 44, shape: 'rect' };
+
+    // Drag the horizontal segment downward so it sits cleanly above StepA's arrow (y = 265)
+    const dragged = applyOrthogonalSegmentDrag(
+      initialPts,
+      0,
+      0,
+      125,
+      rectAuth,
+      'left',
+      rectStepA,
+      'top',
+      true
+    );
+    expect(dragged.interiorPts.some((p) => Math.abs(p.y - 265) < 0.5)).toBe(true);
+
+    // Apply custom edgePositions to DOM and verify every segment remains strictly orthogonal
+    const parsed = parseFlowchartDSL(code);
+    const edgeKey = getFlowEdgePositionKey(parsed.edges, 0);
+    applyFlowPositionsToDOM(container, code, {}, {
+      [edgeKey]: {
+        sourceSide: dragged.sourceSide,
+        targetSide: dragged.targetSide,
+        interiorPts: dragged.interiorPts,
+      },
+    });
+
+    const updatedPts = JSON.parse(path0.getAttribute('data-ortho-pts'));
+    for (let i = 0; i < updatedPts.length - 1; i += 1) {
+      const sameX = Math.abs(updatedPts[i].x - updatedPts[i + 1].x) < 0.5;
+      const sameY = Math.abs(updatedPts[i].y - updatedPts[i + 1].y) < 0.5;
+      expect(sameX || sameY).toBe(true);
+    }
+    // Endpoints remain anchored to middle of Auth left edge (260, 140) and StepA top edge (180, 294)
+    expect(updatedPts[0]).toEqual({ x: 260, y: 140 });
+    expect(updatedPts[updatedPts.length - 1]).toEqual({ x: 180, y: 294 });
   });
 });
 
