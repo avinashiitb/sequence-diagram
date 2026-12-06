@@ -258,6 +258,14 @@ function flowDirection(code) {
   return match ? match[1].toUpperCase().replace("TB", "TD") : null;
 }
 
+function edgeLines(code) {
+  return code
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /-->|-\.->|==>|---/.test(line))
+    .join("\n");
+}
+
 function countNotes(code) {
   return code.split("\n").filter((line) => /^\s*note\b/i.test(line)).length;
 }
@@ -275,6 +283,9 @@ function restoreLayout(newPayload, oldPayload) {
   if (flowDirection(prev.data.code) === flowDirection(data.code)) {
     const nodePositions = Object.entries(prev.data.nodePositions || {}).filter(([id]) => mentionsId(data.code, id));
     if (nodePositions.length) data.nodePositions = Object.fromEntries(nodePositions);
+    if (prev.data.edgePositions && edgeLines(prev.data.code) === edgeLines(data.code)) {
+      data.edgePositions = prev.data.edgePositions;
+    }
   }
 
   if (prev.data.seqPositions && countNotes(prev.data.code) === countNotes(data.code)) {

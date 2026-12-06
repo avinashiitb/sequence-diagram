@@ -93,6 +93,18 @@ test("changing the flow direction drops node offsets, like the editor does", () 
   assert.strictEqual(out[0].data.nodePositions, undefined);
 });
 
+test("edge positions are kept when the connections are unchanged", () => {
+  const old = saved(FLOW, { edgePositions: { "0": { dx: 30, dy: 0 } } });
+  const out = restoreLayout(validateAndTransform(FLOW.replace('Home["Home"]', 'Home["Dashboard"]')), old);
+  assert.deepStrictEqual(out[0].data.edgePositions, { "0": { dx: 30, dy: 0 } });
+});
+
+test("edge positions are dropped when a connection changes", () => {
+  const old = saved(FLOW, { edgePositions: { "0": { dx: 30, dy: 0 } } });
+  const out = restoreLayout(validateAndTransform(FLOW + "\n    Home --> Logout"), old);
+  assert.strictEqual(out[0].data.edgePositions, undefined);
+});
+
 test("AI reply that is the stored JSON block becomes diagram code, not raw JSON", () => {
   const stored = JSON.stringify(validateAndTransform("participant User as Customer\nparticipant Cart as Shopping Cart\n\nUser ->> Cart: Send order\nnote over Cart: validates stock"));
   const out = validateAndTransform(stored);
