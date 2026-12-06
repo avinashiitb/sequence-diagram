@@ -253,6 +253,11 @@ function mentionsId(code, id) {
   return new RegExp(`(^|[^A-Za-z0-9_-])${escaped}([^A-Za-z0-9_-]|$)`, "m").test(code);
 }
 
+function flowDirection(code) {
+  const match = code.match(/^\s*(?:flowchart|graph)\s+([A-Z]{2})/im);
+  return match ? match[1].toUpperCase().replace("TB", "TD") : null;
+}
+
 function countNotes(code) {
   return code.split("\n").filter((line) => /^\s*note\b/i.test(line)).length;
 }
@@ -267,8 +272,10 @@ function restoreLayout(newPayload, oldPayload) {
     if (prev.data[key] !== undefined) data[key] = prev.data[key];
   }
 
-  const nodePositions = Object.entries(prev.data.nodePositions || {}).filter(([id]) => mentionsId(data.code, id));
-  if (nodePositions.length) data.nodePositions = Object.fromEntries(nodePositions);
+  if (flowDirection(prev.data.code) === flowDirection(data.code)) {
+    const nodePositions = Object.entries(prev.data.nodePositions || {}).filter(([id]) => mentionsId(data.code, id));
+    if (nodePositions.length) data.nodePositions = Object.fromEntries(nodePositions);
+  }
 
   if (prev.data.seqPositions && countNotes(prev.data.code) === countNotes(data.code)) {
     data.seqPositions = prev.data.seqPositions;

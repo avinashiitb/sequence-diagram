@@ -87,6 +87,12 @@ test("llmparser gives the AI the diagram code, not raw JSON", () => {
   assert.strictEqual(toLlmText(old), FLOW.trim());
 });
 
+test("changing the flow direction drops node offsets, like the editor does", () => {
+  const old = saved(FLOW, { nodePositions: { Login: { dx: 120, dy: 40 } } });
+  const out = restoreLayout(validateAndTransform(FLOW.replace("flowchart TD", "flowchart LR")), old);
+  assert.strictEqual(out[0].data.nodePositions, undefined);
+});
+
 test("AI reply that is the stored JSON block becomes diagram code, not raw JSON", () => {
   const stored = JSON.stringify(validateAndTransform("participant User as Customer\nparticipant Cart as Shopping Cart\n\nUser ->> Cart: Send order\nnote over Cart: validates stock"));
   const out = validateAndTransform(stored);
