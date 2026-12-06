@@ -113,4 +113,5 @@ module.exports = {
   parseToLlmFormat,
   toReferenceText,
   serialize: parseToLlmFormat,
+  toLlmText: parseToLlmFormat,
 };
