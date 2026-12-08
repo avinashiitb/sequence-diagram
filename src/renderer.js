@@ -4,20 +4,28 @@ import { parseFlowchartDSL } from './utils/flowSync';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-// Helper to preprocess flowchart code with custom bracket styles
+// Helper to preprocess flowchart code with custom bracket styles and strip non-orthogonal curve directives
 export function preprocessFlowchartCode(code) {
   const lines = (code || '').split('\n');
   const cleanLines = [];
   const styles = [];
 
   const nodeBracketRegex =
-    /^(\s*[a-zA-Z0-9_-]+(?:\(\[[\s\S]*?\]\)|\{\{[\s\S]*?\}\}|\[\[[\s\S]*?\]\]|\[\([\s\S]*?\)\]|\(\([\s\S]*?\)\)|\[[\s\S]*?\]|\([\s\S]*?\)|(?:\{[\s\S]*?\})))\s*(\[[^\]]*\])\s*$/;
-  const edgeBracketRegex =
-    /^(\s*[a-zA-Z0-9_-]+\s*(?:-->|-.->|==>|---|--\s*.*?\s*-->|-\.\s*.*?\s*\.->|==\s*.*?\s*==>)\s*(?:\|[^|]*\|)?\s*[a-zA-Z0-9_-]+)\s*(\[[^\]]*\])\s*$/;
+    /^(\s*[a-zA-Z0-9_-]+(?:\(\[[\s\S]*?\]\)|\{\{[\s\S]*?\}\}|\[\[[\s\S]*?\]\]|\[\([\s\S]*?\)\]|\(\([\s\S]*?\)\)|\[[\s\S]*?\]|\([\s\S]*?\)|(?:\{[\s\S]*?\}))(?:::[a-zA-Z0-9_-]+)?)\s*(\[(?:bg|fill|border|stroke|color)\s*:[^\]]*\])\s*$/i;
+  const edgeTrailingStyleRegex =
+    /\s*\[(?:color|stroke|linecolor|labelcolor|textcolor)\s*:[^\]]*\]\s*$/i;
 
   lines.forEach((line) => {
-    const nodeMatch = line.match(nodeBracketRegex);
-    const edgeMatch = line.match(edgeBracketRegex);
+    const trimmed = line.trim();
+    if (/^linkStyle\s+\d+\s+interpolate\s+\w+/i.test(trimmed)) {
+      return;
+    }
+    if (/^%%\{\s*init\s*:[\s\S]*?curve[\s\S]*?\}%%$/i.test(trimmed)) {
+      return;
+    }
+
+    const hasArrow = /-->|-\.->|==>|---/.test(trimmed);
+    const nodeMatch = !hasArrow ? line.match(nodeBracketRegex) : null;
 
     if (nodeMatch) {
       const nodeDecl = nodeMatch[1];
@@ -29,16 +37,17 @@ export function preprocessFlowchartCode(code) {
         stylePart.split(',').forEach((kv) => {
           const [k, v] = kv.split(':').map((s) => s && s.trim());
           if (k && v) {
-            if (k === 'bg' || k === 'fill') styleRules.push('fill:' + v);
-            else if (k === 'border' || k === 'stroke') styleRules.push('stroke:' + v);
-            else if (k === 'color') styleRules.push('color:' + v);
+            const lk = k.toLowerCase();
+            if (lk === 'bg' || lk === 'fill') styleRules.push('fill:' + v);
+            else if (lk === 'border' || lk === 'stroke') styleRules.push('stroke:' + v);
+            else if (lk === 'color') styleRules.push('color:' + v);
           }
         });
         if (styleRules.length) styles.push(`    style ${id} ${styleRules.join(',')}`);
       }
       cleanLines.push(nodeDecl);
-    } else if (edgeMatch) {
-      cleanLines.push(edgeMatch[1]);
+    } else if (hasArrow && edgeTrailingStyleRegex.test(line)) {
+      cleanLines.push(line.replace(edgeTrailingStyleRegex, ''));
     } else {
       cleanLines.push(line);
     }
@@ -58,13 +67,27 @@ export function parseTranslate(transformStr) {
 }
 
 /**
+ * Computes a stable edge position key (`from->to#occurrence`) for an edge in `edges` at `edgeIndex`.
+ */
+export function getFlowEdgePositionKey(edges, edgeIndex) {
+  const target = edges?.[edgeIndex];
+  if (!target || !target.from || !target.to) return `edge#${edgeIndex}`;
+  let occurrence = 0;
+  for (let i = 0; i < edgeIndex; i += 1) {
+    if (edges[i]?.from === target.from && edges[i]?.to === target.to) {
+      occurrence += 1;
+    }
+  }
+  return `${target.from}->${target.to}#${occurrence}`;
+}
+
+/**
  * Computes the exact bounding box of `shapeEl` in `groupEl`'s local coordinate space.
  * Fixes Mermaid v11 `<polygon transform="translate(-w/2, h/2)">` offset on Decision diamonds.
  */
 export function getShapeBoxInGroup(groupEl, shapeEl) {
   const raw = shapeEl.getBBox();
 
-  // Accumulate any explicit translate(...) attributes between shapeEl and groupEl
   let tx = 0;
   let ty = 0;
   let cur = shapeEl;
@@ -75,7 +98,6 @@ export function getShapeBoxInGroup(groupEl, shapeEl) {
     cur = cur.parentNode;
   }
 
-  // When rendered on screen with valid CTM, compute exact relative transform matrix
   if (typeof groupEl.getScreenCTM === 'function' && typeof shapeEl.getScreenCTM === 'function') {
     try {
       const gCTM = groupEl.getScreenCTM();
@@ -106,7 +128,7 @@ export function getShapeBoxInGroup(groupEl, shapeEl) {
 }
 
 /**
- * Simple solid black dot connector handle positioned right on a node's edge.
+ * Connector ring dot handle positioned right at the middle of a node's edge.
  */
 function createHandleElement({
   cx,
@@ -143,7 +165,33 @@ function createHandleElement({
   return g;
 }
 
-function roundedOrthogonalPath(pts, radius = 6) {
+export function simplifyOrthogonalPoints(rawPts, snapTolerance = 0.5) {
+  const deduped = [];
+  rawPts.forEach((pt) => {
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) > 0.5) {
+      deduped.push({ x: pt.x, y: pt.y });
+    }
+  });
+  if (deduped.length <= 2) return deduped;
+
+  const simplified = [deduped[0]];
+  for (let i = 1; i < deduped.length - 1; i += 1) {
+    const prev = simplified[simplified.length - 1];
+    const curr = deduped[i];
+    const next = deduped[i + 1];
+    const sameX = Math.abs(prev.x - curr.x) <= snapTolerance && Math.abs(curr.x - next.x) <= snapTolerance;
+    const sameY = Math.abs(prev.y - curr.y) <= snapTolerance && Math.abs(curr.y - next.y) <= snapTolerance;
+    if (!sameX && !sameY) {
+      simplified.push(curr);
+    }
+  }
+  simplified.push(deduped[deduped.length - 1]);
+  return simplified;
+}
+
+export function roundedOrthogonalPath(rawPts, radius = 6) {
+  const pts = simplifyOrthogonalPoints(rawPts);
   if (pts.length < 2) return '';
   if (pts.length === 2) {
     return `M ${pts[0].x} ${pts[0].y} L ${pts[1].x} ${pts[1].y}`;
@@ -175,120 +223,816 @@ function roundedOrthogonalPath(pts, radius = 6) {
   return d;
 }
 
-function getAnchorPoint(rect, side, pad = 0) {
+/**
+ * Returns the exact middle coordinate of the given edge ('top' | 'right' | 'bottom' | 'left').
+ */
+export function getAnchorPoint(rect, side, pad = 0) {
   if (side === 'top') return { x: rect.cx, y: rect.top - pad };
   if (side === 'bottom') return { x: rect.cx, y: rect.bottom + pad };
   if (side === 'left') return { x: rect.left - pad, y: rect.cy };
   return { x: rect.right + pad, y: rect.cy };
 }
 
-function computeDynamicFlowEdge(rectA, rectB, routing = 'stepAfter', hasArrow = true) {
-  const dx = rectB.cx - rectA.cx;
-  const arrowGap = hasArrow ? 4 : 0;
-
-  let sourceSide = 'bottom';
-  let targetSide = 'top';
-  let useLBend = false;
-
-  if (rectB.top > rectA.bottom + 8) {
-    if (Math.abs(dx) > rectA.w * 0.72) {
-      sourceSide = dx > 0 ? 'right' : 'left';
-      targetSide = 'top';
-      useLBend = true;
-    } else {
-      sourceSide = 'bottom';
-      targetSide = 'top';
-    }
-  } else if (rectB.bottom < rectA.top - 8) {
-    if (Math.abs(dx) > rectA.w * 0.72) {
-      sourceSide = dx > 0 ? 'right' : 'left';
-      targetSide = 'bottom';
-      useLBend = true;
-    } else {
-      sourceSide = 'top';
-      targetSide = 'bottom';
-    }
-  } else if (dx >= 0) {
-    sourceSide = 'right';
-    targetSide = 'left';
-  } else {
-    sourceSide = 'left';
-    targetSide = 'right';
+/**
+ * Selects the optimal middle-of-edge sourceSide & targetSide for a flow edge.
+ */
+function selectOrthogonalSides(edge, rA, rB, graphCtx = {}) {
+  if (edge.from && edge.from === edge.to) {
+    return { sourceSide: 'right', targetSide: 'top' };
   }
 
-  const s = getAnchorPoint(rectA, sourceSide, 0);
-  const t = getAnchorPoint(rectB, targetSide, arrowGap);
+  const direction = (graphCtx.direction || 'TD').toUpperCase();
+  const isHorizontal = direction === 'LR' || direction === 'RL';
+  const outList = graphCtx.outEdgesByNode?.get(edge.from) || [];
+  const inList = graphCtx.inEdgesByNode?.get(edge.to) || [];
+  const allRects = graphCtx.nodeRects;
+  const hasOppositeEdge = graphCtx.edgePairs?.has(`${edge.to}:::${edge.from}`) || false;
 
-  if (routing === 'linear') {
+  const dx = rB.cx - rA.cx;
+  const dy = rB.cy - rA.cy;
+  const isDiamondA = rA.shape === 'diamond';
+  const isBranchingA = isDiamondA || outList.length >= 2;
+
+  if (!isHorizontal) {
+    if (rB.top >= rA.bottom - 6) {
+      let sourceSide = 'bottom';
+      if (isBranchingA) {
+        if (dx < -16 && rB.cx <= rA.left - 8) sourceSide = 'left';
+        else if (dx > 16 && rB.cx >= rA.right + 8) sourceSide = 'right';
+        else sourceSide = 'bottom';
+      } else if (
+        Math.abs(dx) > Math.max(140, (rB.top - rA.bottom) * 2.2) &&
+        (rB.cx <= rA.left - 24 || rB.cx >= rA.right + 24)
+      ) {
+        sourceSide = dx > 0 ? 'right' : 'left';
+      }
+
+      let targetSide = 'top';
+      if (inList.length >= 2 && allRects && rB.top - rA.bottom > 90) {
+        const hasCenteredParentAbove = inList.some((other) => {
+          if (other === edge || other.from === edge.from) return false;
+          const oRect = allRects.get(other.from);
+          return (
+            oRect &&
+            oRect.bottom <= rB.top + 4 &&
+            oRect.bottom > rA.bottom &&
+            Math.abs(oRect.cx - rB.cx) < 28
+          );
+        });
+        if (hasCenteredParentAbove) {
+          if (rA.cx >= rB.right + 24) targetSide = 'right';
+          else if (rA.cx <= rB.left - 24) targetSide = 'left';
+        }
+      }
+
+      return { sourceSide, targetSide };
+    }
+
+    if (rB.bottom <= rA.top + 6) {
+      let verticallyBlocked = hasOppositeEdge;
+      if (!verticallyBlocked && inList.length > 0 && (graphCtx.inEdgesByNode?.get(edge.from)?.length || 0) > 0) {
+        const incomingToA = graphCtx.inEdgesByNode.get(edge.from) || [];
+        if (
+          incomingToA.some((inc) => {
+            const pRect = allRects?.get(inc.from);
+            return pRect && pRect.bottom <= rA.top + 6;
+          }) &&
+          Math.abs(dx) < (rA.w + rB.w) * 0.65
+        ) {
+          verticallyBlocked = true;
+        }
+      }
+      if (!verticallyBlocked && allRects) {
+        const minX = Math.min(rA.cx, rB.cx) - 24;
+        const maxX = Math.max(rA.cx, rB.cx) + 24;
+        allRects.forEach((rect, nid) => {
+          if (nid === edge.from || nid === edge.to) return;
+          if (rect.cy > rB.cy && rect.cy < rA.cy && rect.right >= minX && rect.left <= maxX) {
+            verticallyBlocked = true;
+          }
+        });
+      }
+
+      if (verticallyBlocked) {
+        if (dx < -28) return { sourceSide: 'left', targetSide: 'left' };
+        if (dx > 28) return { sourceSide: 'right', targetSide: 'right' };
+        const rightUsed = outList.some((oe) => {
+          if (oe === edge) return false;
+          const tr = allRects?.get(oe.to);
+          return tr && tr.cx > rA.right;
+        });
+        const laneSide = rightUsed ? 'left' : 'right';
+        return { sourceSide: laneSide, targetSide: laneSide };
+      }
+
+      if (isBranchingA && dx < -16 && rB.cx <= rA.left - 8) {
+        return { sourceSide: 'left', targetSide: 'bottom' };
+      }
+      if (isBranchingA && dx > 16 && rB.cx >= rA.right + 8) {
+        return { sourceSide: 'right', targetSide: 'bottom' };
+      }
+      return { sourceSide: 'top', targetSide: 'bottom' };
+    }
+
+    return dx >= 0
+      ? { sourceSide: 'right', targetSide: 'left' }
+      : { sourceSide: 'left', targetSide: 'right' };
+  }
+
+  // Horizontal layout (LR / RL)
+  if (rB.left >= rA.right - 6) {
+    if (isBranchingA) {
+      if (dy < -16 && rB.cy <= rA.top - 8) return { sourceSide: 'top', targetSide: 'left' };
+      if (dy > 16 && rB.cy >= rA.bottom + 8) return { sourceSide: 'bottom', targetSide: 'left' };
+    }
+    return { sourceSide: 'right', targetSide: 'left' };
+  }
+
+  if (rB.right <= rA.left + 6) {
+    if (direction === 'RL') {
+      if (isBranchingA) {
+        if (dy < -16 && rB.cy <= rA.top - 8) return { sourceSide: 'top', targetSide: 'right' };
+        if (dy > 16 && rB.cy >= rA.bottom + 8) return { sourceSide: 'bottom', targetSide: 'right' };
+      }
+      return { sourceSide: 'left', targetSide: 'right' };
+    }
+
+    if (hasOppositeEdge || Math.abs(dy) < (rA.h + rB.h) * 0.65) {
+      const laneSide = dy < 0 ? 'top' : 'bottom';
+      return { sourceSide: laneSide, targetSide: laneSide };
+    }
+    return { sourceSide: 'left', targetSide: 'right' };
+  }
+
+  return dy >= 0
+    ? { sourceSide: 'bottom', targetSide: 'top' }
+    : { sourceSide: 'top', targetSide: 'bottom' };
+}
+
+/**
+ * Computes a clean label anchor point `(midX, midY)` along an orthogonal waypoint polyline `pts`.
+ */
+function computeLabelPointFromPts(pts) {
+  if (!pts || pts.length < 2) return { midX: 0, midY: 0 };
+  if (pts.length === 2) {
     return {
-      d: `M ${s.x} ${s.y} L ${t.x} ${t.y}`,
-      midX: (s.x + t.x) / 2,
-      midY: (s.y + t.y) / 2,
+      midX: (pts[0].x + pts[1].x) / 2,
+      midY: (pts[0].y + pts[1].y) / 2,
     };
   }
-
-  if (routing === 'basis') {
-    const cOffX = sourceSide === 'left' ? -50 : sourceSide === 'right' ? 50 : 0;
-    const cOffY = sourceSide === 'top' ? -50 : sourceSide === 'bottom' ? 50 : 0;
-    const tOffX = targetSide === 'left' ? -50 : targetSide === 'right' ? 50 : 0;
-    const tOffY = targetSide === 'top' ? -50 : targetSide === 'bottom' ? 50 : 0;
-    const c1x = s.x + cOffX;
-    const c1y = s.y + cOffY;
-    const c2x = t.x + tOffX;
-    const c2y = t.y + tOffY;
-    return {
-      d: `M ${s.x} ${s.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${t.x} ${t.y}`,
-      midX: 0.125 * s.x + 0.375 * c1x + 0.375 * c2x + 0.125 * t.x,
-      midY: 0.125 * s.y + 0.375 * c1y + 0.375 * c2y + 0.125 * t.y,
-    };
-  }
-
-  // Orthogonal / stepAfter routing
-  let pts;
-  let midX;
-  let midY;
-
-  if (useLBend) {
-    pts = [s, { x: t.x, y: s.y }, t];
-    midX = t.x;
-    midY = (s.y + t.y) / 2;
-  } else if (sourceSide === 'bottom' || sourceSide === 'top') {
-    if (Math.abs(s.x - t.x) < 1.5) {
-      pts = [s, t];
-      midX = s.x;
-      midY = (s.y + t.y) / 2;
-    } else {
-      const mY = (s.y + t.y) / 2;
-      pts = [s, { x: s.x, y: mY }, { x: t.x, y: mY }, t];
-      midX = (s.x + t.x) / 2;
-      midY = mY;
+  let bestIdx = 0;
+  let bestScore = -1;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
+    const interiorBonus = i > 0 && i < pts.length - 2 ? 1.15 : 1.0;
+    const score = len * interiorBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
     }
-  } else if (Math.abs(s.y - t.y) < 1.5) {
-    pts = [s, t];
-    midX = (s.x + t.x) / 2;
-    midY = s.y;
-  } else {
-    const mX = (s.x + t.x) / 2;
-    pts = [s, { x: mX, y: s.y }, { x: mX, y: t.y }, t];
-    midX = mX;
-    midY = (s.y + t.y) / 2;
   }
-
   return {
-    d: roundedOrthogonalPath(pts, 6),
-    midX,
-    midY,
+    midX: (pts[bestIdx].x + pts[bestIdx + 1].x) / 2,
+    midY: (pts[bestIdx].y + pts[bestIdx + 1].y) / 2,
   };
 }
 
 /**
- * Applies user-dragged node positions (`nodePositions = { [id]: { dx, dy } }`) directly to the live
- * Flowchart SVG and dynamically re-routes all connected edges, hitboxes, labels, and edge handles at 60fps.
+ * Computes a strictly orthogonal (horizontal/vertical) connector path between the exact
+ * edge midpoints of `rectA` and `rectB`.
  */
-export function applyFlowPositionsToDOM(paperEl, code, nodePositions = {}) {
+export function computeOrthogonalFlowEdge(rectA, rectB, options = {}) {
+  const {
+    hasArrow = true,
+    sourceSide: explicitSourceSide = null,
+    targetSide: explicitTargetSide = null,
+    edge = {},
+    graphCtx = {},
+  } = options;
+
+  const STUB = 22;
+  const arrowGap = hasArrow ? 4 : 0;
+
+  if (edge.from && edge.from === edge.to) {
+    const s = getAnchorPoint(rectA, 'right', 0);
+    const t = getAnchorPoint(rectA, 'top', arrowGap);
+    const outX = rectA.right + 28;
+    const outY = rectA.top - 24;
+    const cleanPts = simplifyOrthogonalPoints([
+      s,
+      { x: outX, y: s.y },
+      { x: outX, y: outY },
+      { x: t.x, y: outY },
+      t,
+    ]);
+    return {
+      d: roundedOrthogonalPath(cleanPts, 6),
+      pts: cleanPts,
+      midX: outX,
+      midY: (s.y + outY) / 2,
+      sourceSide: 'right',
+      targetSide: 'top',
+    };
+  }
+
+  const autoChosen = selectOrthogonalSides(edge, rectA, rectB, graphCtx);
+  const sourceSide = explicitSourceSide || autoChosen.sourceSide;
+  const targetSide = explicitTargetSide || autoChosen.targetSide;
+
+  const s = getAnchorPoint(rectA, sourceSide, 0);
+  const tEdge = getAnchorPoint(rectB, targetSide, 0);
+  const t = getAnchorPoint(rectB, targetSide, arrowGap);
+  const allRects = graphCtx.nodeRects;
+
+  let pts = [];
+  let midX = (s.x + tEdge.x) / 2;
+  let midY = (s.y + tEdge.y) / 2;
+
+  // 1. Same-side outer return lanes
+  if (sourceSide === targetSide) {
+    if (sourceSide === 'right' || sourceSide === 'left') {
+      const minY = Math.min(s.y, t.y) - 8;
+      const maxY = Math.max(s.y, t.y) + 8;
+      let boundX =
+        sourceSide === 'right' ? Math.max(rectA.right, rectB.right) : Math.min(rectA.left, rectB.left);
+      if (allRects) {
+        allRects.forEach((r, nid) => {
+          if (nid === edge.from || nid === edge.to) return;
+          if (r.bottom >= minY && r.top <= maxY) {
+            if (sourceSide === 'right' && r.left <= boundX + 36) boundX = Math.max(boundX, r.right);
+            if (sourceSide === 'left' && r.right >= boundX - 36) boundX = Math.min(boundX, r.left);
+          }
+        });
+      }
+      const laneX = sourceSide === 'right' ? boundX + 34 : boundX - 34;
+      pts = [s, { x: laneX, y: s.y }, { x: laneX, y: t.y }, t];
+      midX = laneX;
+      midY = (s.y + tEdge.y) / 2;
+    } else {
+      const minX = Math.min(s.x, t.x) - 8;
+      const maxX = Math.max(s.x, t.x) + 8;
+      let boundY =
+        sourceSide === 'bottom' ? Math.max(rectA.bottom, rectB.bottom) : Math.min(rectA.top, rectB.top);
+      if (allRects) {
+        allRects.forEach((r, nid) => {
+          if (nid === edge.from || nid === edge.to) return;
+          if (r.right >= minX && r.left <= maxX) {
+            if (sourceSide === 'bottom' && r.top <= boundY + 36) boundY = Math.max(boundY, r.bottom);
+            if (sourceSide === 'top' && r.bottom >= boundY - 36) boundY = Math.min(boundY, r.top);
+          }
+        });
+      }
+      const laneY = sourceSide === 'bottom' ? boundY + 34 : boundY - 34;
+      pts = [s, { x: s.x, y: laneY }, { x: t.x, y: laneY }, t];
+      midX = (s.x + tEdge.x) / 2;
+      midY = laneY;
+    }
+  }
+  // 2. Opposite vertical sides: bottom -> top
+  else if (sourceSide === 'bottom' && targetSide === 'top') {
+    if (t.y >= s.y + 6) {
+      if (Math.abs(s.x - t.x) < 1.5) {
+        pts = [s, { x: s.x, y: t.y }];
+        midX = s.x;
+        midY = (s.y + tEdge.y) / 2;
+      } else {
+        let mY = (s.y + tEdge.y) / 2;
+        if (allRects) {
+          let minClearAboveT = s.y + 10;
+          let maxClearBelowS = tEdge.y - 10;
+          allRects.forEach((r, nid) => {
+            if (nid === edge.from || nid === edge.to) return;
+            if (r.bottom > s.y && r.bottom < tEdge.y && t.x >= r.left - 8 && t.x <= r.right + 8) {
+              minClearAboveT = Math.max(minClearAboveT, r.bottom);
+            }
+            if (r.top > s.y && r.top < tEdge.y && s.x >= r.left - 8 && s.x <= r.right + 8) {
+              maxClearBelowS = Math.min(maxClearBelowS, r.top);
+            }
+          });
+          if (mY < minClearAboveT && minClearAboveT < tEdge.y - 6) {
+            mY = (minClearAboveT + tEdge.y) / 2;
+          } else if (mY > maxClearBelowS && maxClearBelowS > s.y + 6) {
+            mY = (s.y + maxClearBelowS) / 2;
+          }
+        }
+        pts = [s, { x: s.x, y: mY }, { x: t.x, y: mY }, t];
+        midX = (s.x + t.x) / 2;
+        midY = mY;
+      }
+    } else {
+      const outY1 = s.y + STUB;
+      const outY2 = t.y - STUB;
+      const sideX =
+        t.x >= s.x ? Math.max(rectA.right, rectB.right) + STUB : Math.min(rectA.left, rectB.left) - STUB;
+      pts = [s, { x: s.x, y: outY1 }, { x: sideX, y: outY1 }, { x: sideX, y: outY2 }, { x: t.x, y: outY2 }, t];
+      midX = sideX;
+      midY = (outY1 + outY2) / 2;
+    }
+  }
+  // 3. Opposite vertical sides: top -> bottom
+  else if (sourceSide === 'top' && targetSide === 'bottom') {
+    if (t.y <= s.y - 6) {
+      if (Math.abs(s.x - t.x) < 1.5) {
+        pts = [s, { x: s.x, y: t.y }];
+        midX = s.x;
+        midY = (s.y + tEdge.y) / 2;
+      } else {
+        const mY = (s.y + tEdge.y) / 2;
+        pts = [s, { x: s.x, y: mY }, { x: t.x, y: mY }, t];
+        midX = (s.x + t.x) / 2;
+        midY = mY;
+      }
+    } else {
+      const outY1 = s.y - STUB;
+      const outY2 = t.y + STUB;
+      const sideX =
+        t.x >= s.x ? Math.max(rectA.right, rectB.right) + STUB : Math.min(rectA.left, rectB.left) - STUB;
+      pts = [s, { x: s.x, y: outY1 }, { x: sideX, y: outY1 }, { x: sideX, y: outY2 }, { x: t.x, y: outY2 }, t];
+      midX = sideX;
+      midY = (outY1 + outY2) / 2;
+    }
+  }
+  // 4. Opposite horizontal sides: right -> left
+  else if (sourceSide === 'right' && targetSide === 'left') {
+    if (t.x >= s.x + 6) {
+      if (Math.abs(s.y - t.y) < 1.5) {
+        pts = [s, { x: t.x, y: s.y }];
+        midX = (s.x + tEdge.x) / 2;
+        midY = s.y;
+      } else {
+        const mX = (s.x + tEdge.x) / 2;
+        pts = [s, { x: mX, y: s.y }, { x: mX, y: t.y }, t];
+        midX = mX;
+        midY = (s.y + t.y) / 2;
+      }
+    } else {
+      const outX1 = s.x + STUB;
+      const outX2 = t.x - STUB;
+      const sideY =
+        t.y >= s.y ? Math.max(rectA.bottom, rectB.bottom) + STUB : Math.min(rectA.top, rectB.top) - STUB;
+      pts = [s, { x: outX1, y: s.y }, { x: outX1, y: sideY }, { x: outX2, y: sideY }, { x: outX2, y: t.y }, t];
+      midX = (outX1 + outX2) / 2;
+      midY = sideY;
+    }
+  }
+  // 5. Opposite horizontal sides: left -> right
+  else if (sourceSide === 'left' && targetSide === 'right') {
+    if (t.x <= s.x - 6) {
+      if (Math.abs(s.y - t.y) < 1.5) {
+        pts = [s, { x: t.x, y: s.y }];
+        midX = (s.x + tEdge.x) / 2;
+        midY = s.y;
+      } else {
+        const mX = (s.x + tEdge.x) / 2;
+        pts = [s, { x: mX, y: s.y }, { x: mX, y: t.y }, t];
+        midX = mX;
+        midY = (s.y + t.y) / 2;
+      }
+    } else {
+      const outX1 = s.x - STUB;
+      const outX2 = t.x + STUB;
+      const sideY =
+        t.y >= s.y ? Math.max(rectA.bottom, rectB.bottom) + STUB : Math.min(rectA.top, rectB.top) - STUB;
+      pts = [s, { x: outX1, y: s.y }, { x: outX1, y: sideY }, { x: outX2, y: sideY }, { x: outX2, y: t.y }, t];
+      midX = (outX1 + outX2) / 2;
+      midY = sideY;
+    }
+  }
+  // 6. Perpendicular L-bends: horizontal exit (left/right) -> vertical entry (top/bottom)
+  else if ((sourceSide === 'left' || sourceSide === 'right') && (targetSide === 'top' || targetSide === 'bottom')) {
+    const outHorizOk = sourceSide === 'left' ? t.x <= s.x - 8 : t.x >= s.x + 8;
+    const inVertOk = targetSide === 'top' ? t.y >= s.y + 8 : t.y <= s.y - 8;
+
+    if (outHorizOk && inVertOk) {
+      pts = [s, { x: t.x, y: s.y }, t];
+      midX = t.x;
+      if (targetSide === 'top' && tEdge.y - rectA.bottom >= 22) {
+        midY = (Math.max(s.y, rectA.bottom) + tEdge.y) / 2;
+      } else if (targetSide === 'bottom' && rectA.top - tEdge.y >= 22) {
+        midY = (Math.min(s.y, rectA.top) + tEdge.y) / 2;
+      } else {
+        midY = (s.y + tEdge.y) / 2;
+      }
+    } else {
+      const outX = sourceSide === 'left' ? Math.min(s.x - STUB, t.x) : Math.max(s.x + STUB, t.x);
+      const mY =
+        targetSide === 'top'
+          ? Math.max(rectA.bottom + 14, (rectA.bottom + tEdge.y) / 2)
+          : Math.min(rectA.top - 14, (rectA.top + tEdge.y) / 2);
+      pts = [s, { x: outX, y: s.y }, { x: outX, y: mY }, { x: t.x, y: mY }, t];
+      midX = (outX + t.x) / 2;
+      midY = mY;
+    }
+  }
+  // 7. Perpendicular L-bends: vertical exit (top/bottom) -> horizontal entry (left/right)
+  else {
+    const outVertOk = sourceSide === 'top' ? t.y <= s.y - 8 : t.y >= s.y + 8;
+    const inHorizOk = targetSide === 'left' ? t.x >= s.x + 8 : t.x <= s.x - 8;
+
+    if (outVertOk && inHorizOk) {
+      pts = [s, { x: s.x, y: t.y }, t];
+      midY = t.y;
+      if (targetSide === 'left' && tEdge.x - rectA.right >= 22) {
+        midX = (Math.max(s.x, rectA.right) + tEdge.x) / 2;
+      } else if (targetSide === 'right' && rectA.left - tEdge.x >= 22) {
+        midX = (Math.min(s.x, rectA.left) + tEdge.x) / 2;
+      } else {
+        midX = (s.x + tEdge.x) / 2;
+      }
+    } else {
+      const outY = sourceSide === 'top' ? Math.min(s.y - STUB, t.y) : Math.max(s.y + STUB, t.y);
+      const mX =
+        targetSide === 'left'
+          ? Math.max(rectA.right + 14, (rectA.right + tEdge.x) / 2)
+          : Math.min(rectA.left - 14, (rectA.left + tEdge.x) / 2);
+      pts = [s, { x: s.x, y: outY }, { x: mX, y: outY }, { x: mX, y: t.y }, t];
+      midX = mX;
+      midY = (outY + t.y) / 2;
+    }
+  }
+
+  const cleanPts = simplifyOrthogonalPoints(pts);
+  return {
+    d: roundedOrthogonalPath(cleanPts, 6),
+    pts: cleanPts,
+    midX,
+    midY,
+    sourceSide,
+    targetSide,
+  };
+}
+
+/**
+ * Reconstructs a user-positioned orthogonal connector (`customPos = { sourceSide, targetSide, interiorPts }`)
+ * while keeping endpoints strictly anchored to the exact middle of `rectA` and `rectB` edges.
+ */
+export function reconstructCustomOrthogonalEdge(rectA, rectB, customPos = {}, options = {}) {
+  const { hasArrow = true, edge = {}, graphCtx = {} } = options;
+  const autoChosen = selectOrthogonalSides(edge, rectA, rectB, graphCtx);
+  const sourceSide = customPos.sourceSide || autoChosen.sourceSide;
+  const targetSide = customPos.targetSide || autoChosen.targetSide;
+
+  if (!Array.isArray(customPos.interiorPts) || customPos.interiorPts.length === 0) {
+    return computeOrthogonalFlowEdge(rectA, rectB, {
+      hasArrow,
+      sourceSide,
+      targetSide,
+      edge,
+      graphCtx,
+    });
+  }
+
+  const arrowGap = hasArrow ? 4 : 0;
+  const s = getAnchorPoint(rectA, sourceSide, 0);
+  const t = getAnchorPoint(rectB, targetSide, arrowGap);
+  const mids = customPos.interiorPts.map((p) => ({ x: Number(p.x) || 0, y: Number(p.y) || 0 }));
+
+  if (mids.length === 1) {
+    const srcHoriz = sourceSide === 'left' || sourceSide === 'right';
+    const tgtHoriz = targetSide === 'left' || targetSide === 'right';
+    if (srcHoriz && !tgtHoriz) {
+      mids[0] = { x: t.x, y: s.y };
+    } else if (!srcHoriz && tgtHoriz) {
+      mids[0] = { x: s.x, y: t.y };
+    } else if (!srcHoriz && !tgtHoriz) {
+      const mY = mids[0].y;
+      mids.splice(0, 1, { x: s.x, y: mY }, { x: t.x, y: mY });
+    } else {
+      const mX = mids[0].x;
+      mids.splice(0, 1, { x: mX, y: s.y }, { x: mX, y: t.y });
+    }
+  } else {
+    if (sourceSide === 'top' || sourceSide === 'bottom') {
+      mids[0].x = s.x;
+    } else {
+      mids[0].y = s.y;
+    }
+    const lastIdx = mids.length - 1;
+    if (targetSide === 'top' || targetSide === 'bottom') {
+      mids[lastIdx].x = t.x;
+    } else {
+      mids[lastIdx].y = t.y;
+    }
+  }
+
+  const cleanPts = simplifyOrthogonalPoints([s, ...mids, t]);
+  const { midX, midY } = computeLabelPointFromPts(cleanPts);
+
+  return {
+    d: roundedOrthogonalPath(cleanPts, 6),
+    pts: cleanPts,
+    midX,
+    midY,
+    sourceSide,
+    targetSide,
+  };
+}
+
+/**
+ * Pure orthogonal segment drag helper: shifts segment `segIndex` of `initialPts` by `(dx, dy)`
+ * (automatically inserting clean perpendicular stubs near `s` or `t` when dragging an L-bend or straight line
+ * so the user can effortlessly move the line above an arrow or around overlapping lines).
+ */
+export function applyOrthogonalSegmentDrag(
+  initialPts,
+  segIndex,
+  dx,
+  dy,
+  rectA,
+  sourceSide,
+  rectB,
+  targetSide,
+  hasArrow = true
+) {
+  if (!Array.isArray(initialPts) || initialPts.length < 2) {
+    return { pts: initialPts || [], interiorPts: [], sourceSide, targetSide };
+  }
+  const n = initialPts.length - 1;
+  const idx = Math.max(0, Math.min(n - 1, segIndex));
+  const STUB = 18;
+  const arrowGap = hasArrow ? 4 : 0;
+  const s = { ...initialPts[0] };
+  const t = { ...initialPts[n] };
+  const pA = initialPts[idx];
+  const pB = initialPts[idx + 1];
+  const isHoriz = Math.abs(pA.y - pB.y) <= Math.abs(pA.x - pB.x);
+
+  let nextPts;
+  if (isHoriz) {
+    const targetY = Math.round((pA.y + dy) * 10) / 10;
+    if (idx > 0 && idx < n - 1) {
+      nextPts = initialPts.map((p) => ({ ...p }));
+      nextPts[idx].y = targetY;
+      nextPts[idx + 1].y = targetY;
+    } else if (n === 1) {
+      const dirX = t.x >= s.x ? 1 : -1;
+      const span = Math.abs(t.x - s.x);
+      const stub = Math.min(STUB, Math.max(8, span * 0.25));
+      const x1 = s.x + dirX * stub;
+      const x2 = t.x - dirX * stub;
+      nextPts = [s, { x: x1, y: s.y }, { x: x1, y: targetY }, { x: x2, y: targetY }, { x: x2, y: t.y }, t];
+    } else if (idx === 0) {
+      const stubS = getAnchorPoint(rectA, sourceSide, STUB);
+      const rest = initialPts.slice(2).map((p) => ({ ...p }));
+      nextPts = [s, { x: stubS.x, y: s.y }, { x: stubS.x, y: targetY }, { x: pB.x, y: targetY }, ...rest];
+    } else {
+      const stubT = getAnchorPoint(rectB, targetSide, arrowGap + STUB);
+      const head = initialPts.slice(0, n - 1).map((p) => ({ ...p }));
+      nextPts = [...head, { x: pA.x, y: targetY }, { x: stubT.x, y: targetY }, { x: stubT.x, y: t.y }, t];
+    }
+  } else {
+    const targetX = Math.round((pA.x + dx) * 10) / 10;
+    if (idx > 0 && idx < n - 1) {
+      nextPts = initialPts.map((p) => ({ ...p }));
+      nextPts[idx].x = targetX;
+      nextPts[idx + 1].x = targetX;
+    } else if (n === 1) {
+      const dirY = t.y >= s.y ? 1 : -1;
+      const span = Math.abs(t.y - s.y);
+      const stub = Math.min(STUB, Math.max(8, span * 0.25));
+      const y1 = s.y + dirY * stub;
+      const y2 = t.y - dirY * stub;
+      nextPts = [s, { x: s.x, y: y1 }, { x: targetX, y: y1 }, { x: targetX, y: y2 }, { x: t.x, y: y2 }, t];
+    } else if (idx === 0) {
+      const stubS = getAnchorPoint(rectA, sourceSide, STUB);
+      const rest = initialPts.slice(2).map((p) => ({ ...p }));
+      nextPts = [s, { x: s.x, y: stubS.y }, { x: targetX, y: stubS.y }, { x: targetX, y: pB.y }, ...rest];
+    } else {
+      const stubT = getAnchorPoint(rectB, targetSide, arrowGap + STUB);
+      const head = initialPts.slice(0, n - 1).map((p) => ({ ...p }));
+      nextPts = [...head, { x: targetX, y: pA.y }, { x: targetX, y: stubT.y }, { x: t.x, y: stubT.y }, t];
+    }
+  }
+
+  const simplified = simplifyOrthogonalPoints(nextPts, 2);
+  return {
+    pts: simplified,
+    interiorPts: simplified.slice(1, -1),
+    sourceSide,
+    targetSide,
+  };
+}
+
+/**
+ * Finds the nearest segment index `0 <= i < pts.length - 1` of an orthogonal polyline to `(svgX, svgY)`.
+ */
+export function findNearestOrthogonalSegment(pts, svgX, svgY) {
+  if (!Array.isArray(pts) || pts.length < 2) return 0;
+  let bestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const minX = Math.min(a.x, b.x);
+    const maxX = Math.max(a.x, b.x);
+    const minY = Math.min(a.y, b.y);
+    const maxY = Math.max(a.y, b.y);
+    const cx = Math.max(minX, Math.min(maxX, svgX));
+    const cy = Math.max(minY, Math.min(maxY, svgY));
+    const d = Math.hypot(svgX - cx, svgY - cy);
+    if (d < bestDist) {
+      bestDist = d;
+      bestIdx = i;
+    }
+  }
+  return bestIdx;
+}
+
+/**
+ * Fallback helper: extracts `from` and `to` node IDs from Mermaid's `data-id` / `id` attribute.
+ */
+function inferEndpointsFromDomId(pathEl, nodeRects) {
+  const rawId = pathEl.getAttribute('data-id') || pathEl.getAttribute('id') || '';
+  if (!rawId) return null;
+  const stripped = rawId.replace(/^(?:L_|L-|flowchart-)/, '').replace(/[_-]\d+$/, '');
+  if (!stripped) return null;
+
+  const knownIds = Array.from(nodeRects.keys()).sort((a, b) => b.length - a.length);
+  for (const fromId of knownIds) {
+    if (stripped.startsWith(`${fromId}_`) || stripped.startsWith(`${fromId}-`)) {
+      const rest = stripped.slice(fromId.length + 1);
+      if (nodeRects.has(rest)) {
+        return { from: fromId, to: rest };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds/updates the interactive orthogonal segment & endpoint connector handles inside `<g class="flow-edge-handles-layer">`
+ * (rendered above nodes, labels, and arrowheads so handles above arrows are always easy to grab).
+ */
+function renderEdgeControlHandles(controlGroup, edgeIdx, pts, sourceSide, targetSide, rectA, rectB, midX, midY, hasLabel) {
+  if (!controlGroup) return;
+  controlGroup.innerHTML = '';
+
+  // 1. Segment position connector dots along each orthogonal segment
+  const segCount = pts.length - 1;
+  for (let sIdx = 0; sIdx < segCount; sIdx += 1) {
+    const pA = pts[sIdx];
+    const pB = pts[sIdx + 1];
+    const len = Math.hypot(pB.x - pA.x, pB.y - pA.y);
+    if (segCount > 1 && len < 16) continue;
+
+    const isHoriz = Math.abs(pA.y - pB.y) <= Math.abs(pA.x - pB.x);
+    let tRatio = 0.5;
+    let hx = pA.x + (pB.x - pA.x) * tRatio;
+    let hy = pA.y + (pB.y - pA.y) * tRatio;
+
+    // Offset away from label pill so connector dot and label never overlap
+    if (hasLabel && Math.hypot(hx - midX, hy - midY) < 22 && len >= 42) {
+      tRatio = sIdx === segCount - 1 ? 0.76 : 0.26;
+      hx = pA.x + (pB.x - pA.x) * tRatio;
+      hy = pA.y + (pB.y - pA.y) * tRatio;
+    }
+
+    const segG = document.createElementNS(SVG_NS, 'g');
+    segG.setAttribute('class', 'flow-edge-seg-handle');
+    segG.setAttribute('data-edge-seg-handle', String(sIdx));
+    segG.setAttribute('data-edge-index', String(edgeIdx));
+    segG.setAttribute('data-seg-orient', isHoriz ? 'h' : 'v');
+    segG.setAttribute('transform', `translate(${hx}, ${hy})`);
+
+    const title = document.createElementNS(SVG_NS, 'title');
+    title.textContent = isHoriz
+      ? 'Click to add node · Drag up or down to position line'
+      : 'Click to add node · Drag left or right to position line';
+
+    const hit = document.createElementNS(SVG_NS, 'circle');
+    hit.setAttribute('class', 'flow-edge-seg-hit');
+    hit.setAttribute('cx', '0');
+    hit.setAttribute('cy', '0');
+    hit.setAttribute('r', '11');
+
+    const dot = document.createElementNS(SVG_NS, 'circle');
+    dot.setAttribute('class', 'flow-edge-seg-dot');
+    dot.setAttribute('cx', '0');
+    dot.setAttribute('cy', '0');
+    dot.setAttribute('r', '5.25');
+
+    segG.appendChild(title);
+    segG.appendChild(hit);
+    segG.appendChild(dot);
+    controlGroup.appendChild(segG);
+  }
+
+  // 2. Endpoint side-anchor connector dots (visible when edge is selected so user can also move arrow side)
+  const sAnchor = getAnchorPoint(rectA, sourceSide, 0);
+  const tAnchor = getAnchorPoint(rectB, targetSide, 0);
+  [
+    { role: 'source', pt: sAnchor, side: sourceSide },
+    { role: 'target', pt: tAnchor, side: targetSide },
+  ].forEach(({ role, pt, side }) => {
+    const epG = document.createElementNS(SVG_NS, 'g');
+    epG.setAttribute('class', 'flow-edge-endpoint-handle');
+    epG.setAttribute('data-edge-endpoint-handle', role);
+    epG.setAttribute('data-edge-index', String(edgeIdx));
+    epG.setAttribute('data-endpoint-side', side);
+    epG.setAttribute('transform', `translate(${pt.x}, ${pt.y})`);
+
+    const title = document.createElementNS(SVG_NS, 'title');
+    title.textContent =
+      role === 'target'
+        ? 'Drag to move arrow to another edge midpoint (top / right / bottom / left)'
+        : 'Drag to move line start to another edge midpoint (top / right / bottom / left)';
+
+    const hit = document.createElementNS(SVG_NS, 'circle');
+    hit.setAttribute('class', 'flow-edge-endpoint-hit');
+    hit.setAttribute('cx', '0');
+    hit.setAttribute('cy', '0');
+    hit.setAttribute('r', '11');
+
+    const dot = document.createElementNS(SVG_NS, 'circle');
+    dot.setAttribute('class', 'flow-edge-endpoint-dot');
+    dot.setAttribute('cx', '0');
+    dot.setAttribute('cy', '0');
+    dot.setAttribute('r', '5');
+
+    epG.appendChild(title);
+    epG.appendChild(hit);
+    epG.appendChild(dot);
+    controlGroup.appendChild(epG);
+  });
+}
+
+/**
+ * Automatically offsets overlapping default interior segments by 14px so parallel lines never stack on top of each other.
+ */
+function staggerOverlappingDefaultPts(pts, sourceSide, targetSide, rectA, rectB, usedHoriz, usedVert) {
+  if (!pts || pts.length < 4) return pts;
+  const next = pts.map((p) => ({ ...p }));
+
+  for (let i = 1; i < next.length - 2; i += 1) {
+    const a = next[i];
+    const b = next[i + 1];
+    const isHoriz = Math.abs(a.y - b.y) <= Math.abs(a.x - b.x);
+    if (isHoriz) {
+      const minX = Math.min(a.x, b.x);
+      const maxX = Math.max(a.x, b.x);
+      let y = a.y;
+      let attempts = 0;
+      const hasCollision = (candY) =>
+        usedHoriz.some(
+          (seg) =>
+            Math.abs(seg.y - candY) < 12 &&
+            Math.max(seg.minX, minX) <= Math.min(seg.maxX, maxX) + 10
+        );
+      while (hasCollision(y) && attempts < 5) {
+        attempts += 1;
+        const step = Math.ceil(attempts / 2) * 14 * (attempts % 2 === 1 ? -1 : 1);
+        const candY = a.y + step;
+        if (
+          sourceSide === 'bottom' &&
+          targetSide === 'top' &&
+          (candY <= rectA.bottom + 8 || candY >= rectB.top - 12)
+        ) {
+          const altY = a.y - step;
+          if (altY > rectA.bottom + 8 && altY < rectB.top - 12 && !hasCollision(altY)) {
+            y = altY;
+            break;
+          }
+        } else {
+          y = candY;
+        }
+      }
+      next[i].y = y;
+      next[i + 1].y = y;
+      usedHoriz.push({ y, minX, maxX });
+    } else {
+      const minY = Math.min(a.y, b.y);
+      const maxY = Math.max(a.y, b.y);
+      let x = a.x;
+      let attempts = 0;
+      const hasCollision = (candX) =>
+        usedVert.some(
+          (seg) =>
+            Math.abs(seg.x - candX) < 12 &&
+            Math.max(seg.minY, minY) <= Math.min(seg.maxY, maxY) + 10
+        );
+      while (hasCollision(x) && attempts < 5) {
+        attempts += 1;
+        const step = Math.ceil(attempts / 2) * 14 * (attempts % 2 === 1 ? -1 : 1);
+        x = a.x + step;
+      }
+      next[i].x = x;
+      next[i + 1].x = x;
+      usedVert.push({ x, minY, maxY });
+    }
+  }
+
+  return next;
+}
+
+/**
+ * Applies node positions (`nodePositions = { [id]: { dx, dy } }`), custom orthogonal line positions
+ * (`edgePositions = { [edgeKey]: { sourceSide, targetSide, interiorPts } }`), and updates all
+ * orthogonal paths, labels, and draggable segment/endpoint connector handles at 60fps.
+ */
+export function applyFlowPositionsToDOM(paperEl, code, nodePositions = {}, edgePositions = {}) {
   if (!paperEl) return;
   const parsed = parseFlowchartDSL(code || '');
-  const nodeEls = new Map();
+  const parsedNodeShapes = new Map(parsed.nodes.map((n) => [n.id, n.shape]));
   const nodeRects = new Map();
 
   paperEl.querySelectorAll('g[data-component-type="flow-node"]').forEach((g) => {
@@ -300,14 +1044,19 @@ export function applyFlowPositionsToDOM(paperEl, code, nodePositions = {}) {
     const by = parseFloat(g.getAttribute('data-box-y') || '-20');
     const bw = parseFloat(g.getAttribute('data-box-w') || '120');
     const bh = parseFloat(g.getAttribute('data-box-h') || '40');
+    const domShape = g.getAttribute('data-node-shape');
+    const shape =
+      domShape ||
+      parsedNodeShapes.get(id) ||
+      (g.querySelector(':scope > polygon') ? 'diamond' : 'rect');
 
-    const off = nodePositions[id] || { dx: 0, dy: 0 };
+    const off = nodePositions?.[id] || { dx: 0, dy: 0 };
     const cx = baseX + (off.dx || 0);
     const cy = baseY + (off.dy || 0);
 
     g.setAttribute('transform', `translate(${cx}, ${cy})`);
-    nodeEls.set(id, g);
     nodeRects.set(id, {
+      id,
       cx,
       cy,
       left: cx + bx,
@@ -316,84 +1065,167 @@ export function applyFlowPositionsToDOM(paperEl, code, nodePositions = {}) {
       bottom: cy + by + bh,
       w: bw,
       h: bh,
-      moved: Math.abs(off.dx || 0) > 0.5 || Math.abs(off.dy || 0) > 0.5,
+      shape,
     });
   });
 
-  const edgePaths = Array.from(paperEl.querySelectorAll('path[data-component-type="flow-edge"]:not(.seq-hitbox)'));
-  const edgeHitboxes = Array.from(paperEl.querySelectorAll('path.seq-hitbox[data-component-type="flow-edge"]'));
+  const edgePaths = Array.from(
+    paperEl.querySelectorAll('path[data-component-type="flow-edge"]:not(.seq-hitbox)')
+  );
+  const edgeHitboxes = Array.from(
+    paperEl.querySelectorAll('path.seq-hitbox[data-component-type="flow-edge"]')
+  );
   const edgeLabels = Array.from(paperEl.querySelectorAll('g.edgeLabel'));
 
-  parsed.edges.forEach((edge, idx) => {
-    const pathEl = edgePaths[idx];
-    if (!pathEl) return;
-    const hitbox = edgeHitboxes[idx];
-    const addBtn = paperEl.querySelector(`g.flow-edge-add-btn[data-edge-add-index="${idx}"]`);
+  const pairCounts = new Map();
+  const resolvedEdges = edgePaths.map((pathEl, idx) => {
+    const dslEdge = parsed.edges[idx];
+    let from = dslEdge?.from;
+    let to = dslEdge?.to;
+    if (!from || !to || !nodeRects.has(from) || !nodeRects.has(to)) {
+      const inferred = inferEndpointsFromDomId(pathEl, nodeRects);
+      if (inferred) {
+        from = inferred.from;
+        to = inferred.to;
+      }
+    }
+    const pairId = from && to ? `${from}->${to}` : `edge#${idx}`;
+    const occ = pairCounts.get(pairId) || 0;
+    pairCounts.set(pairId, occ + 1);
+    const edgeKey = from && to ? `${from}->${to}#${occ}` : `edge#${idx}`;
 
-    // Match label by data-id or fallback to index
-    const pathId = pathEl.getAttribute('id');
+    const markerEnd = pathEl.getAttribute('marker-end');
+    const hasArrow = dslEdge ? dslEdge.arrowType !== '---' : Boolean(markerEnd && markerEnd !== 'none');
+    const pathId = pathEl.getAttribute('id') || pathEl.getAttribute('data-id');
     const labelG =
-      (pathId &&
-        edgeLabels.find((lg) => lg.querySelector(`[data-id="${pathId}"]`))) ||
+      (pathId && edgeLabels.find((lg) => lg.querySelector(`[data-id="${pathId}"]`))) ||
       edgeLabels[idx];
+    const labelText = dslEdge?.label || labelG?.textContent?.trim() || '';
 
-    const rA = nodeRects.get(edge.from);
-    const rB = nodeRects.get(edge.to);
+    return {
+      idx,
+      edgeKey,
+      pathEl,
+      hitbox: edgeHitboxes[idx],
+      labelG,
+      controlGroup: paperEl.querySelector(`g.flow-edge-control-group[data-edge-control-group="${idx}"]`),
+      from,
+      to,
+      hasArrow,
+      label: labelText,
+    };
+  });
+
+  const outEdgesByNode = new Map();
+  const inEdgesByNode = new Map();
+  const edgePairs = new Set();
+
+  resolvedEdges.forEach((re) => {
+    if (!re.from || !re.to) return;
+    if (!outEdgesByNode.has(re.from)) outEdgesByNode.set(re.from, []);
+    outEdgesByNode.get(re.from).push(re);
+    if (!inEdgesByNode.has(re.to)) inEdgesByNode.set(re.to, []);
+    inEdgesByNode.get(re.to).push(re);
+    edgePairs.add(`${re.from}:::${re.to}`);
+  });
+
+  const graphCtx = {
+    direction: parsed.direction || 'TD',
+    nodeRects,
+    outEdgesByNode,
+    inEdgesByNode,
+    edgePairs,
+  };
+
+  const usedHoriz = [];
+  const usedVert = [];
+
+  resolvedEdges.forEach((re) => {
+    const rA = re.from ? nodeRects.get(re.from) : null;
+    const rB = re.to ? nodeRects.get(re.to) : null;
     if (!rA || !rB) return;
 
-    if (!rA.moved && !rB.moved) {
-      // Restore original Mermaid geometry if both endpoints are at default layout position
-      const origD = pathEl.getAttribute('data-orig-d');
-      if (origD) {
-        pathEl.setAttribute('d', origD);
-        if (hitbox) hitbox.setAttribute('d', origD);
-      }
-      if (labelG) {
-        const origTf = labelG.getAttribute('data-orig-transform');
-        if (origTf !== null) labelG.setAttribute('transform', origTf);
-      }
-      if (addBtn) {
-        const origBtnTf = addBtn.getAttribute('data-orig-transform');
-        if (origBtnTf) addBtn.setAttribute('transform', origBtnTf);
-      }
-      return;
-    }
-
-    const hasArrow = edge.arrowType !== '---';
-    const { d, midX, midY } = computeDynamicFlowEdge(rA, rB, edge.routing || 'stepAfter', hasArrow);
-    pathEl.setAttribute('d', d);
-    if (hitbox) hitbox.setAttribute('d', d);
-    if (labelG) {
-      labelG.setAttribute('transform', `translate(${midX}, ${midY})`);
-    }
-    if (addBtn) {
-      // Offset the quick-add handle slightly when the edge has a label so it never covers the label text
-      let bx = midX;
-      let by = midY;
-      if (edge.label && typeof pathEl.getTotalLength === 'function') {
-        try {
-          const len = pathEl.getTotalLength();
-          if (len > 30) {
-            const pt = pathEl.getPointAtLength(len * 0.28);
-            bx = pt.x;
-            by = pt.y;
-          }
-        } catch (_) {
-          by = midY - 18;
+    const customPos = edgePositions?.[re.edgeKey] || null;
+    let route;
+    if (customPos) {
+      route = reconstructCustomOrthogonalEdge(rA, rB, customPos, {
+        hasArrow: re.hasArrow,
+        edge: re,
+        graphCtx,
+      });
+      // Register custom interior segments so auto-routed siblings avoid overlapping them too
+      for (let i = 1; i < route.pts.length - 2; i += 1) {
+        const a = route.pts[i];
+        const b = route.pts[i + 1];
+        if (Math.abs(a.y - b.y) <= Math.abs(a.x - b.x)) {
+          usedHoriz.push({ y: a.y, minX: Math.min(a.x, b.x), maxX: Math.max(a.x, b.x) });
+        } else {
+          usedVert.push({ x: a.x, minY: Math.min(a.y, b.y), maxY: Math.max(a.y, b.y) });
         }
       }
-      addBtn.setAttribute('transform', `translate(${bx}, ${by})`);
+    } else {
+      route = computeOrthogonalFlowEdge(rA, rB, {
+        hasArrow: re.hasArrow,
+        edge: re,
+        graphCtx,
+      });
+      if (route.pts.length >= 4) {
+        const staggeredPts = staggerOverlappingDefaultPts(
+          route.pts,
+          route.sourceSide,
+          route.targetSide,
+          rA,
+          rB,
+          usedHoriz,
+          usedVert
+        );
+        const { midX, midY } = computeLabelPointFromPts(staggeredPts);
+        route = {
+          ...route,
+          pts: staggeredPts,
+          d: roundedOrthogonalPath(staggeredPts, 6),
+          midX,
+          midY,
+        };
+      }
+    }
+
+    re.pathEl.setAttribute('d', route.d);
+    re.pathEl.setAttribute('data-edge-key', re.edgeKey);
+    re.pathEl.setAttribute('data-source-side', route.sourceSide);
+    re.pathEl.setAttribute('data-target-side', route.targetSide);
+    re.pathEl.setAttribute('data-ortho-pts', JSON.stringify(route.pts));
+
+    if (re.hitbox) {
+      re.hitbox.setAttribute('d', route.d);
+      re.hitbox.setAttribute('data-edge-key', re.edgeKey);
+    }
+    if (re.labelG) {
+      re.labelG.setAttribute('transform', `translate(${route.midX}, ${route.midY})`);
+    }
+    if (re.controlGroup) {
+      renderEdgeControlHandles(
+        re.controlGroup,
+        re.idx,
+        route.pts,
+        route.sourceSide,
+        route.targetSide,
+        rA,
+        rB,
+        route.midX,
+        route.midY,
+        Boolean(re.label)
+      );
     }
   });
 }
 
 /**
- * Applies user-dragged note/participant offsets in Sequence Diagram mode.
+ * Applies user-dragged note offsets in Sequence Diagram mode.
  */
 export function applySequencePositionsToDOM(paperEl, seqPositions = {}) {
   if (!paperEl || !seqPositions) return;
 
-  // Move notes freely in X/Y
   paperEl.querySelectorAll('g[data-component-type="note"]').forEach((ng) => {
     const idx = ng.getAttribute('data-component-index');
     const key = `note:${idx}`;
@@ -406,9 +1238,10 @@ export function applySequencePositionsToDOM(paperEl, seqPositions = {}) {
   });
 }
 
-// Helper to post-process flowchart SVG for interactivity, accurate black dot handles, and draggable nodes
-function postProcessFlowchart(paperEl, code, isPreview = false, nodePositions = {}) {
+// Helper to post-process flowchart SVG for interactivity, middle-of-edge handles, and draggable orthogonal edges
+function postProcessFlowchart(paperEl, code, isPreview = false, nodePositions = {}, edgePositions = {}) {
   const parsed = parseFlowchartDSL(code);
+  const parsedNodeMap = new Map(parsed.nodes.map((n) => [n.id, n]));
   const nodeGroups = Array.from(paperEl.querySelectorAll('g.node'));
 
   nodeGroups.forEach((g) => {
@@ -433,15 +1266,19 @@ function postProcessFlowchart(paperEl, code, isPreview = false, nodePositions = 
     }
 
     if (nodeId) {
+      const dslNode = parsedNodeMap.get(nodeId);
+      const detectedShape =
+        dslNode?.shape || (g.querySelector(':scope > polygon') ? 'diamond' : 'rect');
+
       g.setAttribute('data-component-type', 'flow-node');
       g.setAttribute('data-component-id', nodeId);
+      g.setAttribute('data-node-shape', detectedShape);
       g.classList.add('seq-selectable');
 
       const baseTf = parseTranslate(g.getAttribute('transform'));
       g.setAttribute('data-base-x', String(baseTf.x));
       g.setAttribute('data-base-y', String(baseTf.y));
 
-      // Select outer border shape directly under `g` (.label-container covers rect, polygon, stadium <g>, cylinder, subroutine)
       const shapeEl =
         g.querySelector(
           ':scope > .label-container, :scope > polygon, :scope > circle, :scope > path, :scope > rect'
@@ -493,10 +1330,28 @@ function postProcessFlowchart(paperEl, code, isPreview = false, nodePositions = 
   const edgePaths = Array.from(paperEl.querySelectorAll('path.path, path.flowchart-link'));
   const edgeLabels = Array.from(paperEl.querySelectorAll('g.edgeLabel'));
 
+  // Create top-most SVG handles layer above nodes, labels, and arrowheads so connectors above arrows are never blocked
+  let handlesLayer = null;
+  if (!isPreview && (nodeGroups.length > 0 || edgePaths.length > 0)) {
+    const diagramRootG =
+      nodeGroups[0]?.parentNode?.parentNode ||
+      edgePaths[0]?.parentNode?.parentNode ||
+      paperEl.querySelector('svg');
+    if (diagramRootG) {
+      handlesLayer = diagramRootG.querySelector(':scope > g.flow-edge-handles-layer');
+      if (!handlesLayer) {
+        handlesLayer = document.createElementNS(SVG_NS, 'g');
+        handlesLayer.setAttribute('class', 'flow-edge-handles-layer');
+        diagramRootG.appendChild(handlesLayer);
+      } else {
+        handlesLayer.innerHTML = '';
+      }
+    }
+  }
+
   edgeLabels.forEach((labelG, idx) => {
     labelG.setAttribute('data-component-type', 'flow-edge');
     labelG.setAttribute('data-component-index', String(idx));
-    labelG.setAttribute('data-orig-transform', labelG.getAttribute('transform') || '');
     labelG.classList.add('seq-selectable');
 
     const fo = labelG.querySelector('foreignObject');
@@ -514,13 +1369,11 @@ function postProcessFlowchart(paperEl, code, isPreview = false, nodePositions = 
       spanEl.style.setProperty('line-height', '1.35', 'important');
       spanEl.style.setProperty('white-space', 'nowrap', 'important');
 
-      // Ensure foreignObject & inner centering match padded pill dimensions
       if (fo) {
         try {
           const r = spanEl.getBoundingClientRect();
           const innerLabelG = labelG.querySelector('g.label');
           if (r.width > 0 && r.height > 0) {
-            // Convert screen px to SVG local units using getScreenCTM scale if zoomed
             let scale = 1;
             if (typeof labelG.getScreenCTM === 'function') {
               const ctm = labelG.getScreenCTM();
@@ -541,17 +1394,15 @@ function postProcessFlowchart(paperEl, code, isPreview = false, nodePositions = 
 
   edgePaths.forEach((pathEl, idx) => {
     const edgeData = parsed.edges[idx];
-    const pathId = pathEl.getAttribute('id');
+    const pathId = pathEl.getAttribute('id') || pathEl.getAttribute('data-id');
     const matchedLabelG =
       (pathId && edgeLabels.find((lg) => lg.querySelector(`[data-id="${pathId}"]`))) ||
       edgeLabels[idx];
 
     pathEl.setAttribute('data-component-type', 'flow-edge');
     pathEl.setAttribute('data-component-index', String(idx));
-    pathEl.setAttribute('data-orig-d', pathEl.getAttribute('d') || '');
     pathEl.classList.add('seq-selectable');
 
-    // Apply custom line & arrowhead color + custom label color if defined on this edge
     const lineColor =
       edgeData?.styles?.color || edgeData?.styles?.stroke || edgeData?.styles?.linecolor;
     const labelColor =
@@ -608,65 +1459,57 @@ function postProcessFlowchart(paperEl, code, isPreview = false, nodePositions = 
     hitbox.style.setProperty('pointer-events', 'stroke', 'important');
     pathEl.parentNode.insertBefore(hitbox, pathEl);
 
-    if (!isPreview && typeof pathEl.getTotalLength === 'function') {
-      try {
-        const totalLen = pathEl.getTotalLength();
-        if (totalLen > 24) {
-          const ratio = edgeData?.label ? 0.28 : 0.5;
-          const mid = pathEl.getPointAtLength(totalLen * ratio);
-          const initTf = `translate(${mid.x}, ${mid.y})`;
-          const addBtn = document.createElementNS(SVG_NS, 'g');
-          addBtn.setAttribute('class', 'flow-edge-add-btn');
-          addBtn.setAttribute('data-edge-add-index', String(idx));
-          addBtn.setAttribute('data-orig-transform', initTf);
-          addBtn.setAttribute('transform', initTf);
+    if (!isPreview && handlesLayer) {
+      const controlGroup = document.createElementNS(SVG_NS, 'g');
+      controlGroup.setAttribute('class', 'flow-edge-control-group');
+      controlGroup.setAttribute('data-edge-control-group', String(idx));
+      handlesLayer.appendChild(controlGroup);
 
-          const hit = document.createElementNS(SVG_NS, 'circle');
-          hit.setAttribute('class', 'flow-edge-add-hit');
-          hit.setAttribute('cx', '0');
-          hit.setAttribute('cy', '0');
-          hit.setAttribute('r', '12');
+      let hideTimer = null;
+      const showControls = () => {
+        clearTimeout(hideTimer);
+        controlGroup.classList.add('visible');
+        pathEl.classList.add('seq-hovered');
+      };
+      const hideControls = () => {
+        hideTimer = setTimeout(() => {
+          if (!pathEl.classList.contains('seq-selected')) {
+            controlGroup.classList.remove('visible');
+          }
+          pathEl.classList.remove('seq-hovered');
+        }, 110);
+      };
 
-          const bg = document.createElementNS(SVG_NS, 'circle');
-          bg.setAttribute('class', 'flow-edge-add-bg');
-          bg.setAttribute('cx', '0');
-          bg.setAttribute('cy', '0');
-          bg.setAttribute('r', '5.25');
-
-          const title = document.createElementNS(SVG_NS, 'title');
-          title.textContent = 'Click or drag to insert / branch another flow from this edge';
-
-          addBtn.appendChild(title);
-          addBtn.appendChild(hit);
-          addBtn.appendChild(bg);
-          pathEl.parentNode.appendChild(addBtn);
-
-          let hideTimer = null;
-          const showBtn = () => {
-            clearTimeout(hideTimer);
-            addBtn.classList.add('visible');
-            pathEl.classList.add('seq-hovered');
-          };
-          const hideBtn = () => {
-            hideTimer = setTimeout(() => {
-              if (!pathEl.classList.contains('seq-selected')) {
-                addBtn.classList.remove('visible');
-              }
-              pathEl.classList.remove('seq-hovered');
-            }, 90);
-          };
-
-          [hitbox, pathEl, addBtn, matchedLabelG].filter(Boolean).forEach((el) => {
-            el.addEventListener('mouseenter', showBtn);
-            el.addEventListener('mouseleave', hideBtn);
-          });
-        }
-      } catch (_) {}
+      [hitbox, pathEl, controlGroup, matchedLabelG].filter(Boolean).forEach((el) => {
+        el.addEventListener('mouseenter', showControls);
+        el.addEventListener('mouseleave', hideControls);
+      });
     }
   });
 
-  if (nodePositions && Object.keys(nodePositions).length > 0) {
-    applyFlowPositionsToDOM(paperEl, code, nodePositions);
+  // Always apply orthogonal middle-of-edge routing & custom line positions
+  applyFlowPositionsToDOM(paperEl, code, nodePositions, edgePositions);
+
+  // Expand SVG viewBox if any orthogonal lane extends outside initial Mermaid viewBox
+  const svgEl = paperEl.querySelector('svg');
+  if (
+    svgEl &&
+    (!nodePositions || Object.keys(nodePositions).length === 0) &&
+    (!edgePositions || Object.keys(edgePositions).length === 0)
+  ) {
+    try {
+      const bb = svgEl.getBBox();
+      if (bb && bb.width > 0 && bb.height > 0) {
+        const pad = 16;
+        const vx = Math.floor(bb.x - pad);
+        const vy = Math.floor(bb.y - pad);
+        const vw = Math.ceil(bb.width + pad * 2);
+        const vh = Math.ceil(bb.height + pad * 2);
+        svgEl.setAttribute('viewBox', `${vx} ${vy} ${vw} ${vh}`);
+        svgEl.style.width = `${vw}px`;
+        svgEl.style.height = `${vh}px`;
+      }
+    } catch (_) {}
   }
 }
 
@@ -732,6 +1575,7 @@ export async function renderSequenceDiagram({
   diagramType,
   isPreview = false,
   nodePositions = {},
+  edgePositions = {},
   seqPositions = {},
 }) {
   if (!code || !paperEl) return null;
@@ -817,7 +1661,7 @@ export async function renderSequenceDiagram({
 
   if (isFlow) {
     try {
-      postProcessFlowchart(paperEl, code, isPreview, nodePositions);
+      postProcessFlowchart(paperEl, code, isPreview, nodePositions, edgePositions);
     } catch (err) {
       console.warn('Flowchart post-process error:', err);
     }

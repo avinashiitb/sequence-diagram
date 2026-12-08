@@ -26,6 +26,13 @@ function sanitizeFlowchartDsl(code) {
   ];
 
   return lines
+    .filter((rawLine) => {
+      const trimmed = rawLine.trim();
+      // Strip non-orthogonal curve / linkStyle interpolate directives so connectors are always orthogonal
+      if (/^linkStyle\s+\d+\s+interpolate\s+\w+/i.test(trimmed)) return false;
+      if (/^%%\{\s*init\s*:[\s\S]*?curve[\s\S]*?\}%%$/i.test(trimmed)) return false;
+      return true;
+    })
     .map((rawLine) => {
       const trimmed = rawLine.trim();
       if (!trimmed || trimmed.startsWith('%%') || trimmed.startsWith('//')) return rawLine;
@@ -36,12 +43,34 @@ function sanitizeFlowchartDsl(code) {
       }
 
       // Check standalone node declaration with optional trailing [bg: ..., border: ..., color: ...]
-      const styleSuffixMatch = rawLine.match(/(\s*\[(?:bg|fill|border|stroke|color)\s*:[^\]]*\]\s*)$/i);
+      const styleSuffixMatch = rawLine.match(/(\s*\[(?:bg|fill|border|stroke|color|linecolor|labelcolor|textcolor)\s*:[^\]]*\]\s*)$/i);
       const styleSuffix = styleSuffixMatch ? styleSuffixMatch[1] : '';
       const corePart = styleSuffix ? rawLine.slice(0, rawLine.length - styleSuffix.length) : rawLine;
 
-      // Skip edge lines
-      if (/-->|-\.->|==>|---/.test(corePart)) return rawLine;
+      // Quote unquoted special-char labels on inline edge endpoints too (e.g. A[Call login()] --> B[Done])
+      if (/-->|-\.->|==>|---/.test(corePart)) {
+        const sanitizedCore = corePart.replace(
+          /\b([a-zA-Z0-9_-]+)(\(\[[^\]]*?\]\)|\{\{[^}]*?\}\}|\[\[[^\]]*?\]\]|\[\([^)]*?\)\]|\(\([^)]*?\)\)|\[[^\]"]*?\]|\([^)"]*?\)|\{[^}"]*?\})/g,
+          (full, id, body) => {
+            for (const [open, close] of shapes) {
+              if (body.startsWith(open) && body.endsWith(close)) {
+                const inner = body.slice(open.length, body.length - close.length).trim();
+                if (
+                  inner &&
+                  !inner.startsWith('"') &&
+                  !inner.endsWith('"') &&
+                  /[()[\]{}:;/]/.test(inner)
+                ) {
+                  return `${id}${open}"${inner.replace(/"/g, "'")}"${close}`;
+                }
+                break;
+              }
+            }
+            return full;
+          }
+        );
+        return `${sanitizedCore}${styleSuffix}`;
+      }
 
       const idMatch = corePart.match(/^(\s*[a-zA-Z0-9_-]+)(.+)$/);
       if (!idMatch) return rawLine;
@@ -116,18 +145,31 @@ function cleanSequenceDsl(rawText) {
     }
   }
 
-  // Unwrap JSON wrapper if passed as stringified JSON
-  if (text.startsWith('{') && text.endsWith('}')) {
+  // Unwrap JSON wrapper if passed as stringified JSON object or array
+  if (
+    (text.startsWith('{') && text.endsWith('}')) ||
+    (text.startsWith('[') && text.endsWith(']'))
+  ) {
     try {
-      const parsed = JSON.parse(text);
-      if (parsed.code && typeof parsed.code === 'string') {
-        return cleanSequenceDsl(parsed.code);
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (_) {
+        parsed = JSON.parse(text.replace(/[\r\n]+/g, '\\n'));
       }
-      if (parsed.data && typeof parsed.data === 'object' && typeof parsed.data.code === 'string') {
-        return cleanSequenceDsl(parsed.data.code);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        parsed = parsed[0];
       }
-      if (typeof parsed.content === 'string') {
-        return cleanSequenceDsl(parsed.content);
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.code && typeof parsed.code === 'string') {
+          return cleanSequenceDsl(parsed.code);
+        }
+        if (parsed.data && typeof parsed.data === 'object' && typeof parsed.data.code === 'string') {
+          return cleanSequenceDsl(parsed.data.code);
+        }
+        if (typeof parsed.content === 'string') {
+          return cleanSequenceDsl(parsed.content);
+        }
       }
     } catch (_) {}
   }
@@ -190,6 +232,7 @@ function validateAndTransform(rawContent) {
   } else if (rawContent && typeof rawContent === 'object') {
     explicitType = rawContent.diagramType || rawContent.data?.diagramType || null;
     if (rawContent.nodePositions) extraData.nodePositions = rawContent.nodePositions;
+    if (rawContent.edgePositions) extraData.edgePositions = rawContent.edgePositions;
     if (rawContent.seqPositions) extraData.seqPositions = rawContent.seqPositions;
 
     if (typeof rawContent.code === 'string') {
@@ -197,6 +240,7 @@ function validateAndTransform(rawContent) {
     } else if (rawContent.data && typeof rawContent.data.code === 'string') {
       code = cleanSequenceDsl(rawContent.data.code);
       if (rawContent.data.nodePositions) extraData.nodePositions = rawContent.data.nodePositions;
+      if (rawContent.data.edgePositions) extraData.edgePositions = rawContent.data.edgePositions;
       if (rawContent.data.seqPositions) extraData.seqPositions = rawContent.data.seqPositions;
     } else if (typeof rawContent.content === 'string') {
       code = cleanSequenceDsl(rawContent.content);

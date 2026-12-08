@@ -115,6 +115,16 @@ body {
   cursor: grabbing !important;
 }
 
+.sd-canvas-wrap.dragging-edge-h,
+.sd-canvas-wrap.dragging-edge-h * {
+  cursor: ns-resize !important;
+}
+
+.sd-canvas-wrap.dragging-edge-v,
+.sd-canvas-wrap.dragging-edge-v * {
+  cursor: ew-resize !important;
+}
+
 .sd-canvas-wrap.connecting {
   cursor: crosshair !important;
 }
@@ -331,43 +341,92 @@ g.flow-node-handle-group:hover circle.flow-node-handle-dot {
   fill: #6b9bff !important;
 }
 
-/* Midpoint UML-style connector dot on Flow Edges */
-g.flow-edge-add-btn {
+/* Orthogonal Line Segment & Endpoint Position Connector Handles */
+g.flow-edge-control-group {
   opacity: 0;
-  cursor: pointer !important;
-  pointer-events: all !important;
+  pointer-events: none;
   transition: opacity 0.12s ease;
 }
 
-g.flow-edge-add-btn.visible,
-g.flow-edge-add-btn:hover {
+g.flow-edge-control-group.visible,
+g.flow-edge-control-group.selected,
+g.flow-edge-control-group:hover {
   opacity: 1;
 }
 
-g.flow-edge-add-btn circle.flow-edge-add-hit {
+g.flow-edge-control-group.visible g.flow-edge-seg-handle,
+g.flow-edge-control-group.selected g.flow-edge-seg-handle,
+g.flow-edge-control-group:hover g.flow-edge-seg-handle {
+  pointer-events: all !important;
+}
+
+g.flow-edge-seg-handle[data-seg-orient='h'],
+g.flow-edge-seg-handle[data-seg-orient='v'] {
+  cursor: pointer !important;
+}
+
+g.flow-edge-seg-handle circle.flow-edge-seg-hit,
+g.flow-edge-endpoint-handle circle.flow-edge-endpoint-hit {
   fill: transparent !important;
   stroke: none !important;
   filter: none !important;
+  pointer-events: all !important;
 }
 
-g.flow-edge-add-btn circle.flow-edge-add-bg {
+g.flow-edge-seg-handle circle.flow-edge-seg-dot,
+g.flow-edge-endpoint-handle circle.flow-edge-endpoint-dot {
   fill: #ffffff !important;
   stroke: #2f6bd6 !important;
   stroke-width: 1.5px !important;
-  filter: none !important;
+  filter: drop-shadow(0 1px 2px rgba(29, 28, 26, 0.14)) !important;
   transition: fill 0.12s ease, r 0.12s ease;
 }
 
-[data-theme='dark'] g.flow-edge-add-btn circle.flow-edge-add-bg {
+[data-theme='dark'] g.flow-edge-seg-handle circle.flow-edge-seg-dot,
+[data-theme='dark'] g.flow-edge-endpoint-handle circle.flow-edge-endpoint-dot {
   fill: #1c1c1f !important;
   stroke: #6b9bff !important;
   stroke-width: 1.5px !important;
 }
 
-g.flow-edge-add-btn:hover circle.flow-edge-add-bg {
+g.flow-edge-seg-handle path.flow-edge-seg-grip {
+  stroke: #2f6bd6 !important;
+  stroke-width: 1.1px !important;
+  stroke-linecap: round !important;
+  fill: none !important;
+  pointer-events: none !important;
+}
+
+[data-theme='dark'] g.flow-edge-seg-handle path.flow-edge-seg-grip {
+  stroke: #6b9bff !important;
+}
+
+g.flow-edge-seg-handle:hover circle.flow-edge-seg-dot,
+g.flow-edge-endpoint-handle:hover circle.flow-edge-endpoint-dot {
   fill: #2f6bd6 !important;
 }
 
-[data-theme='dark'] g.flow-edge-add-btn:hover circle.flow-edge-add-bg {
+g.flow-edge-seg-handle:hover path.flow-edge-seg-grip {
+  stroke: #ffffff !important;
+}
+
+[data-theme='dark'] g.flow-edge-seg-handle:hover circle.flow-edge-seg-dot,
+[data-theme='dark'] g.flow-edge-endpoint-handle:hover circle.flow-edge-endpoint-dot {
   fill: #6b9bff !important;
+}
+
+[data-theme='dark'] g.flow-edge-seg-handle:hover path.flow-edge-seg-grip {
+  stroke: #141416 !important;
+}
+
+/* Endpoint side-anchor handles appear when the edge is selected */
+g.flow-edge-endpoint-handle {
+  opacity: 0;
+  pointer-events: none;
+  cursor: crosshair !important;
+}
+
+g.flow-edge-control-group.selected g.flow-edge-endpoint-handle {
+  opacity: 1;
+  pointer-events: all !important;
 }
