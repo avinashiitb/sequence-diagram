@@ -145,18 +145,31 @@ function cleanSequenceDsl(rawText) {
     }
   }
 
-  // Unwrap JSON wrapper if passed as stringified JSON
-  if (text.startsWith('{') && text.endsWith('}')) {
+  // Unwrap JSON wrapper if passed as stringified JSON object or array
+  if (
+    (text.startsWith('{') && text.endsWith('}')) ||
+    (text.startsWith('[') && text.endsWith(']'))
+  ) {
     try {
-      const parsed = JSON.parse(text);
-      if (parsed.code && typeof parsed.code === 'string') {
-        return cleanSequenceDsl(parsed.code);
+      let parsed;
+      try {
+        parsed = JSON.parse(text);
+      } catch (_) {
+        parsed = JSON.parse(text.replace(/[\r\n]+/g, '\\n'));
       }
-      if (parsed.data && typeof parsed.data === 'object' && typeof parsed.data.code === 'string') {
-        return cleanSequenceDsl(parsed.data.code);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        parsed = parsed[0];
       }
-      if (typeof parsed.content === 'string') {
-        return cleanSequenceDsl(parsed.content);
+      if (parsed && typeof parsed === 'object') {
+        if (parsed.code && typeof parsed.code === 'string') {
+          return cleanSequenceDsl(parsed.code);
+        }
+        if (parsed.data && typeof parsed.data === 'object' && typeof parsed.data.code === 'string') {
+          return cleanSequenceDsl(parsed.data.code);
+        }
+        if (typeof parsed.content === 'string') {
+          return cleanSequenceDsl(parsed.content);
+        }
       }
     } catch (_) {}
   }
