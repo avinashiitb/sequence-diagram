@@ -174,6 +174,15 @@ function cleanSequenceDsl(rawText) {
     } catch (_) {}
   }
 
+  if (text.startsWith('[') && text.endsWith(']')) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed) && parsed[0] && parsed[0].data && typeof parsed[0].data.code === 'string') {
+        return cleanSequenceDsl(parsed[0].data.code);
+      }
+    } catch (_) {}
+  }
+
   return text;
 }
 
@@ -267,9 +276,73 @@ function validateAndTransform(rawContent) {
   ];
 }
 
+const VIEW_SETTINGS = ["viewMode", "isEditorCollapsed", "editorWidth"];
+
+function readBlock(payload) {
+  let parsed = payload;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch (_) {
+      return null;
+    }
+  }
+  const block = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!block || !block.data || typeof block.data.code !== "string") return null;
+  return block;
+}
+
+function mentionsId(code, id) {
+  const escaped = String(id).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^A-Za-z0-9_-])${escaped}([^A-Za-z0-9_-]|$)`, "m").test(code);
+}
+
+function flowDirection(code) {
+  const match = code.match(/^\s*(?:flowchart|graph)\s+([A-Z]{2})/im);
+  return match ? match[1].toUpperCase().replace("TB", "TD") : null;
+}
+
+function edgeLines(code) {
+  return code
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /-->|-\.->|==>|---/.test(line))
+    .join("\n");
+}
+
+function countNotes(code) {
+  return code.split("\n").filter((line) => /^\s*note\b/i.test(line)).length;
+}
+
+function restoreLayout(newPayload, oldPayload) {
+  const next = readBlock(newPayload);
+  const prev = readBlock(oldPayload);
+  if (!next || !prev || next.data.diagramType !== prev.data.diagramType) return newPayload;
+
+  const data = { ...next.data };
+  for (const key of VIEW_SETTINGS) {
+    if (prev.data[key] !== undefined) data[key] = prev.data[key];
+  }
+
+  if (flowDirection(prev.data.code) === flowDirection(data.code)) {
+    const nodePositions = Object.entries(prev.data.nodePositions || {}).filter(([id]) => mentionsId(data.code, id));
+    if (nodePositions.length) data.nodePositions = Object.fromEntries(nodePositions);
+    if (prev.data.edgePositions && edgeLines(prev.data.code) === edgeLines(data.code)) {
+      data.edgePositions = prev.data.edgePositions;
+    }
+  }
+
+  if (prev.data.seqPositions && countNotes(prev.data.code) === countNotes(data.code)) {
+    data.seqPositions = prev.data.seqPositions;
+  }
+
+  return [{ ...next, data }];
+}
+
 module.exports = {
   cleanSequenceDsl,
   sanitizeFlowchartDsl,
   detectDiagramType,
   validateAndTransform,
+  restoreLayout,
 };

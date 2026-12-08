@@ -1808,7 +1808,7 @@ export async function renderSequenceDiagram({
       }
     });
 
-    const noteGroups = Array.from(paperEl.querySelectorAll('g.note'));
+    const noteGroups = Array.from(paperEl.querySelectorAll('g.note, g[data-et="note"]'));
     noteGroups.forEach((ng, idx) => {
       ng.setAttribute('data-component-type', 'note');
       ng.setAttribute('data-component-index', String(idx));
